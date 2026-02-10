@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from datasets import load_from_disk
 
 import torch
-import torch.nn as nn
+import torch.nn.functional as F
 import torch.distributed as dist
 from torch.utils.data import Dataset, DataLoader
 from torch.utils.data.distributed import DistributedSampler
@@ -34,6 +34,11 @@ from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.optim.lr_scheduler import LambdaLR
 from config import Qwen3Config
 from model import Qwen3ForCausalLM, load_tokenizer
+from token_gradient_manager import TokenGradientManager, GradientFilterConfig
+
+import torch._functorch.aot_autograd
+torch._functorch.aot_autograd.config.donated_buffer = False
+torch._dynamo.config.capture_scalar_outputs = True
 
 try: 
     from flash_attn import flash_attn_func
@@ -47,7 +52,6 @@ except ImportError:
     summary = None
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-torch.set_float32_matmul_precision('high')
 
 
 @dataclass
@@ -96,6 +100,16 @@ class TrainConfig:
     
     # Flash attention
     flash_attention: bool = True
+    
+    # Gradient filtering
+    gradient_filter_enabled: bool = False
+    gradient_filter_window_size: int = 100
+    gradient_filter_n_upper: float = 3.0
+    gradient_filter_n_lower: float = 3.0
+    gradient_filter_warmup_steps: int = 50
+    gradient_filter_min_window_size: int = 10
+    gradient_filter_sync_distributed: bool = True
+    gradient_filter_log_every: int = 10
     
     @classmethod
     def from_json(cls, path: str) -> "TrainConfig":
@@ -147,6 +161,17 @@ class TrainConfig:
             config.wandb_tags = data["wandb"].get("tags", config.wandb_tags)
         
         config.flash_attention = data.get("flash_attention", config.flash_attention)
+        
+        if "gradient_filter" in data:
+            gf = data["gradient_filter"]
+            config.gradient_filter_enabled = gf.get("enabled", config.gradient_filter_enabled)
+            config.gradient_filter_window_size = gf.get("window_size", config.gradient_filter_window_size)
+            config.gradient_filter_n_upper = gf.get("n_upper", config.gradient_filter_n_upper)
+            config.gradient_filter_n_lower = gf.get("n_lower", config.gradient_filter_n_lower)
+            config.gradient_filter_warmup_steps = gf.get("warmup_steps", config.gradient_filter_warmup_steps)
+            config.gradient_filter_min_window_size = gf.get("min_window_size", config.gradient_filter_min_window_size)
+            config.gradient_filter_sync_distributed = gf.get("sync_distributed", config.gradient_filter_sync_distributed)
+            config.gradient_filter_log_every = gf.get("log_every_n_steps", config.gradient_filter_log_every)
         
         return config
 
@@ -376,7 +401,7 @@ def evaluate(model, eval_loader, device, config: TrainConfig, rank: int):
     return avg_loss, perplexity
 
 
-def load_checkpoint(checkpoint_path: str, model, optimizer, scheduler, device, rank: int):
+def load_checkpoint(checkpoint_path: str, model, optimizer, scheduler, device, rank: int, grad_manager: Optional[TokenGradientManager] = None):
     """Load model checkpoint and training state."""
     if is_main_process(rank):
         print(f"Loading checkpoint from {checkpoint_path}...")
@@ -404,13 +429,22 @@ def load_checkpoint(checkpoint_path: str, model, optimizer, scheduler, device, r
     scheduler.load_state_dict(training_state["scheduler"])
     step = training_state["step"]
     
+    # Load gradient manager state if present
+    if grad_manager is not None:
+        grad_manager_path = checkpoint_dir / "gradient_manager.pt"
+        if grad_manager_path.exists():
+            grad_manager_state = torch.load(grad_manager_path, map_location=device)
+            grad_manager.load_state_dict(grad_manager_state)
+            if is_main_process(rank):
+                print("Loaded gradient manager state")
+    
     if is_main_process(rank):
         print(f"Resumed from checkpoint at step {step}")
-    
+
     return step
 
 
-def save_checkpoint(model, optimizer, scheduler, step, config: TrainConfig, rank: int):
+def save_checkpoint(model, optimizer, scheduler, step, config: TrainConfig, rank: int, grad_manager: Optional[TokenGradientManager] = None):
     """Save model checkpoint."""
     if not is_main_process(rank):
         return
@@ -430,6 +464,10 @@ def save_checkpoint(model, optimizer, scheduler, step, config: TrainConfig, rank
         "scheduler": scheduler.state_dict(),
         "step": step,
     }, checkpoint_dir / "training_state.pt")
+    
+    # Save gradient manager state
+    if grad_manager is not None and config.gradient_filter_enabled:
+        torch.save(grad_manager.state_dict(), checkpoint_dir / "gradient_manager.pt")
     
     # Save config
     model_to_save.config.to_json = lambda: vars(model_to_save.config)
@@ -675,6 +713,35 @@ def train(config: TrainConfig):
     # Create scheduler
     scheduler = get_lr_scheduler(optimizer, config, num_training_steps)
     
+    # Initialize gradient filter manager
+    grad_manager = None
+    if config.gradient_filter_enabled:
+        filter_config = GradientFilterConfig(
+            enabled=config.gradient_filter_enabled,
+            window_size=config.gradient_filter_window_size,
+            n_upper=config.gradient_filter_n_upper,
+            n_lower=config.gradient_filter_n_lower,
+            warmup_steps=config.gradient_filter_warmup_steps,
+            min_window_size=config.gradient_filter_min_window_size,
+            sync_distributed=config.gradient_filter_sync_distributed,
+            log_every_n_steps=config.gradient_filter_log_every,
+        )
+        grad_manager = TokenGradientManager(
+            config=filter_config,
+            device=device,
+            rank=rank,
+            world_size=world_size,
+        )
+    else:
+        # Create a dummy gradient manager that does no filtering for consistent logging
+        baseline_filter_config = GradientFilterConfig(enabled=False)
+        grad_manager = TokenGradientManager(
+            config=baseline_filter_config,
+            device=device,
+            rank=rank,
+            world_size=world_size,
+        )
+    
     # Load checkpoint if resuming
     global_step = 0
     if config.resume_from_checkpoint:
@@ -684,7 +751,8 @@ def train(config: TrainConfig):
             optimizer,
             scheduler,
             device,
-            rank
+            rank,
+            grad_manager
         )
         if is_main_process(rank):
             print(f"Resuming training from step {global_step}")
@@ -715,28 +783,94 @@ def train(config: TrainConfig):
             
             # Forward pass with autocast
             with torch.amp.autocast("cuda", dtype=autocast_dtype):
+                # Get model reference (handle DDP)
+                base_model = model.module if hasattr(model, "module") else model
+                
+                # Forward pass - request embeddings if gradient filtering is enabled
+                need_embeddings = grad_manager is not None and config.gradient_filter_enabled
+                
                 outputs = model(
                     input_ids=input_ids,
                     attention_mask=attention_mask,
                     labels=labels,
+                    output_embeddings=need_embeddings,
                 )
-                loss = outputs["loss"] / config.gradient_accumulation_steps
+                loss = outputs["loss"]
             
-            # Backward pass
-            if scaler is not None:
-                scaler.scale(loss).backward()
+            # Gradient filtering path (single forward, targeted embedding grad computation)
+            if grad_manager is not None and config.gradient_filter_enabled:
+                masked_loss = outputs["loss"] / config.gradient_accumulation_steps
+                # embeddings = outputs["embeddings"]  # [batch, seq, hidden]
+                # logits = outputs["logits"]  # [batch, seq, vocab]
+                
+                # # Use torch.autograd.grad to compute ONLY embedding gradients
+                # # This does NOT accumulate gradients into model parameters
+                # # retain_graph=True so we can do the real backward later
+                # if scaler is not None:
+                #     scaled_loss = scaler.scale(loss)
+                #     (embedding_grads,) = torch.autograd.grad(
+                #         scaled_loss,
+                #         embeddings,
+                #         retain_graph=True,
+                #         create_graph=False,
+                #     )
+                # else:
+                #     (embedding_grads,) = torch.autograd.grad(
+                #         loss,
+                #         embeddings,
+                #         retain_graph=True,
+                #         create_graph=False,
+                #     )
+                
+                # # Compute token-level gradient norms
+                # grad_norms = torch.norm(embedding_grads, dim=-1)  # [batch, seq]
+                
+                # # Compute filter mask based on Z-score thresholds
+                # filter_mask = grad_manager.compute_mask(grad_norms, attention_mask)
+                
+                # # Compute masked loss using the SAME logits (graph is retained)
+                # with torch.amp.autocast("cuda", dtype=autocast_dtype):
+                #     masked_loss = grad_manager.compute_masked_loss(
+                #         logits=logits,
+                #         labels=labels,
+                #         filter_mask=filter_mask,
+                #         vocab_size=base_model.config.vocab_size,
+                #         gradient_accumulation_steps=config.gradient_accumulation_steps,
+                #     )
+
+                # Now do the actual backward that accumulates gradients for optimizer
+                if scaler is not None:
+                    scaler.scale(masked_loss).backward()
+                else:
+                    masked_loss.backward()
+                
+                loss = masked_loss  # Use masked loss for logging
             else:
-                loss.backward()
+                embeddings = outputs["embeddings"]  # [batch, seq, hidden]
+                logits = outputs["logits"]  # [batch, seq, vocab]
+                loss = grad_manager.compute_masked_loss(
+                        logits=logits,
+                        labels=labels,
+                        filter_mask=torch.zeros_like(attention_mask, dtype=torch.bool),  # No masking
+                        vocab_size=base_model.config.vocab_size,
+                        gradient_accumulation_steps=config.gradient_accumulation_steps,
+                    )
+                # Standard single-pass backward
+                if scaler is not None:
+                    scaler.scale(loss).backward()
+                else:
+                    loss.backward()
             
             # Accumulate UNSCALED loss for logging
-            total_loss += outputs["loss"].item()
+            total_loss += loss.item() * config.gradient_accumulation_steps
             
             # Gradient accumulation
             if (step + 1) % config.gradient_accumulation_steps == 0:
-                # Gradient clipping
+                # Unscale gradients before clipping (only once, after all backwards)
                 if scaler is not None:
                     scaler.unscale_(optimizer)
                 
+                # Gradient clipping
                 torch.nn.utils.clip_grad_norm_(model.parameters(), config.max_grad_norm)
                 
                 # Optimizer step
@@ -749,6 +883,11 @@ def train(config: TrainConfig):
                 scheduler.step()
                 optimizer.zero_grad(set_to_none=True)
                 
+                # Update gradient filter statistics at accumulation boundary
+                if grad_manager is not None and config.gradient_filter_enabled:
+                    is_accum_boundary = ((step + 1) % config.gradient_accumulation_steps == 0)
+                    grad_manager.update_statistics(is_accumulation_boundary=is_accum_boundary)
+                
                 global_step += 1
                 
                 # Logging
@@ -758,7 +897,6 @@ def train(config: TrainConfig):
                     
                     # Calculate speed metrics
                     current_time = time.time()
-                    elapsed_time = current_time - start_time
                     
                     # Instantaneous throughput (since last log)
                     time_since_last_log = current_time - last_log_time
@@ -776,7 +914,7 @@ def train(config: TrainConfig):
                           f"{ms_per_step:.1f}ms/step | {samples_per_sec:.1f} samples/s")
                     
                     if config.wandb_enabled:
-                        wandb.log({
+                        log_dict = {
                             "train/loss": avg_loss,
                             "train/learning_rate": lr,
                             "train/epoch": epoch,
@@ -784,7 +922,20 @@ def train(config: TrainConfig):
                             "speed/steps_per_sec": steps_per_sec,
                             "speed/samples_per_sec": samples_per_sec,
                             "speed/ms_per_step": ms_per_step,
-                        }, step=global_step)
+                        }
+                        
+                        # Add gradient filter metrics
+                        if grad_manager is not None and config.gradient_filter_enabled:
+                            grad_metrics = grad_manager.get_metrics()
+                            log_dict.update({
+                                "gradient_filter/tokens_masked_ratio": grad_metrics["tokens_masked_ratio"],
+                                "gradient_filter/mean_grad_norm": grad_metrics["mean_grad_norm"],
+                                "gradient_filter/std_grad_norm": grad_metrics["std_grad_norm"],
+                                "gradient_filter/upper_threshold": grad_metrics["upper_threshold"],
+                                "gradient_filter/lower_threshold": grad_metrics["lower_threshold"],
+                            })
+                        
+                        wandb.log(log_dict, step=global_step)
                     
                     total_loss = 0.0
                 
@@ -801,7 +952,7 @@ def train(config: TrainConfig):
                 
                 # Save checkpoint
                 if global_step % config.save_steps == 0:
-                    save_checkpoint(model, optimizer, scheduler, global_step, config, rank)
+                    save_checkpoint(model, optimizer, scheduler, global_step, config, rank, grad_manager)
                 
                 # Check max steps
                 if config.max_steps and global_step >= config.max_steps:
@@ -811,7 +962,7 @@ def train(config: TrainConfig):
             break
     
     # Final save
-    save_checkpoint(model, optimizer, scheduler, global_step, config, rank)
+    save_checkpoint(model, optimizer, scheduler, global_step, config, rank, grad_manager)
     
     if config.wandb_enabled and is_main_process(rank):
         

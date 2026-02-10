@@ -107,11 +107,13 @@ class Qwen3Model(nn.Module):
         use_cache: bool = False,
         output_attentions: bool = False,
         output_hidden_states: bool = False,
+        output_embeddings: bool = False,
     ) -> Tuple:
         batch_size, seq_len = input_ids.shape
         
         # Get embeddings
-        hidden_states = self.embed_tokens(input_ids)
+        embeddings = self.embed_tokens(input_ids)
+        hidden_states = embeddings
         
         # Create position_ids if not provided
         if position_ids is None:
@@ -172,7 +174,10 @@ class Qwen3Model(nn.Module):
         if output_hidden_states:
             all_hidden_states += (hidden_states,)
         
-        return hidden_states, next_cache, all_hidden_states, all_attentions
+        # Return embeddings if requested (for gradient filtering)
+        output_embeddings_tensor = embeddings if output_embeddings else None
+        
+        return hidden_states, next_cache, all_hidden_states, all_attentions, output_embeddings_tensor
     
     def _prepare_causal_mask(
         self,
@@ -244,8 +249,9 @@ class Qwen3ForCausalLM(nn.Module):
         use_cache: bool = False,
         output_attentions: bool = False,
         output_hidden_states: bool = False,
+        output_embeddings: bool = False,
     ) -> dict:
-        hidden_states, next_cache, all_hidden_states, all_attentions = self.model(
+        hidden_states, next_cache, all_hidden_states, all_attentions, embeddings = self.model(
             input_ids=input_ids,
             attention_mask=attention_mask,
             position_ids=position_ids,
@@ -253,6 +259,7 @@ class Qwen3ForCausalLM(nn.Module):
             use_cache=use_cache,
             output_attentions=output_attentions,
             output_hidden_states=output_hidden_states,
+            output_embeddings=output_embeddings,
         )
         
         logits = self.lm_head(hidden_states)
@@ -273,6 +280,7 @@ class Qwen3ForCausalLM(nn.Module):
             "past_key_values": next_cache,
             "hidden_states": all_hidden_states,
             "attentions": all_attentions,
+            "embeddings": embeddings,
         }
     
     @torch.no_grad()
