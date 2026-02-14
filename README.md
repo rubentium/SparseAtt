@@ -95,6 +95,17 @@ print(tokenizer.decode(output_ids[0], skip_special_tokens=True))
 - ✅ **Gradient accumulation** - Train with larger effective batch sizes
 - ✅ **Integrated pipeline** - Download, tokenize, and train in one command
 
+## New Capabilities & Data Handling
+
+- **Pre-tokenized dataset support**: training can consume pre-tokenized PyTorch datasets or HF datasets saved with `tokenized_data.pt` to achieve much faster dataloading and lower CPU overhead during training.
+- **Conversational / chat-aware loading**: `dataset_handlers.ConversationalDataset` standardizes chat message formats, supports metadata, and keeps conversation structure for instruction/chat fine-tuning.
+- **Mixed dataset sampling**: `MixedDataset` allows weighted mixing of multiple datasets with deterministic seeding for reproducible sampling during training.
+- **Shard-based streaming downloads**: `download_and_tokenize.py` supports streaming HF downloads and shard-based tokenization so you only download/tokenize what you need.
+- **Chat template support**: tokenizers that expose a `chat_template` can be used with `download_and_tokenize.py --apply_chat_template` to produce consistent instruction-chat formatting.
+- **Pre-splitting and independent validation sets**: config supports separate `datasets` (train) and `val_datasets` (validation) with independent sampling and weighting for robust evaluation.
+- **Gradient filtering / TokenGradientManager**: optional token-level gradient filtering with configurable windows and distributed sync (see `token_gradient_manager.py` and `training.gradient_filter` in configs).
+- **Flash attention and mixed-precision**: the training script will auto-enable flash attention where available and supports `bf16`/`fp16` mixed precision for speed and memory savings.
+
 ## Architecture Overview
 
 The implementation is modular and follows the Qwen3 architecture:
@@ -177,17 +188,25 @@ pip install torch transformers safetensors datasets wandb tqdm
 ```
 TokenPrune/
 ├── __init__.py                 # Package exports
-├── config.py                   # Model configuration
+├── config.py                   # Model configuration and Qwen3Config
 ├── attention.py                # Attention and normalization layers
-├── model.py                    # Core model implementation
-├── download_and_tokenize.py    # NEW: Parallel dataset download + tokenization
-├── download_pile.sh            # NEW: Convenience script for The Pile
-├── test_download.py            # NEW: Test download functionality
-├── train.py                    # Training script with multi-GPU support
-├── train_config.json           # Training configuration
-├── run_qwen3.py                # Example usage script
-├── test_generation.py          # Test generation
-├── DATASET_GUIDE.md            # NEW: Detailed dataset documentation
+├── dataset_handlers.py         # TextDataset, PreTokenizedDataset, ConversationalDataset, MixedDataset
+├── download_and_tokenize.py    # Parallel dataset download + tokenization (shard/streaming support)
+├── prepare_datasets.sh         # Convenience wrapper to run downloads for common datasets
+├── token_gradient_manager.py   # TokenGradientManager and GradientFilterConfig (optional token-level filtering)
+├── model.py                    # Core model implementation (Qwen3Model / Qwen3ForCausalLM)
+├── train.py                    # Training script with DDP, mixed-precision, flash-attn support
+├── run_qwen3.py                # Example inference / generation script
+├── test_generation.py          # Generation tests and examples
+├── configs/                    # Training configurations (examples for different mixing modes)
+│   ├── train_config.json
+│   ├── train_config_mixed.json
+│   └── train_config_independent_val.json
+├── data/                       # Expected location for datasets (pretokenized or HF directories, not pushed for obvious reasons)
+├── checkpoints/                # Saved checkpoints (checkpoint-*/)
+├── wandb/                      # Optional experiment runs / logs
+├── requirements.txt            # Python dependencies
+├── DATASET_GUIDE.md            # Detailed dataset and tokenization docs
 └── README.md                   # This file
 ```
 

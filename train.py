@@ -26,19 +26,20 @@ from dataclasses import dataclass
 from datasets import load_from_disk
 
 import torch
-import torch.nn.functional as F
 import torch.distributed as dist
-from torch.utils.data import Dataset, DataLoader
+from torch.utils.data import DataLoader
 from torch.utils.data.distributed import DistributedSampler
 from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.optim.lr_scheduler import LambdaLR
 from config import Qwen3Config
 from model import Qwen3ForCausalLM, load_tokenizer
 from token_gradient_manager import TokenGradientManager, GradientFilterConfig
+from dataset_handlers import TextDataset, PreTokenizedDataset, ConversationalDataset, MixedDataset
 
 import torch._functorch.aot_autograd
 torch._functorch.aot_autograd.config.donated_buffer = False
 torch._dynamo.config.capture_scalar_outputs = True
+torch.set_float32_matmul_precision('high')
 
 try: 
     from flash_attn import flash_attn_func
@@ -67,12 +68,25 @@ class TrainConfig:
     val_path: Optional[str] = None
     max_seq_length: int = 512
     num_workers: int = 8
+    split_long_sequences: bool = False  # Split sequences longer than max_seq_length into chunks
+    
+    # Multi-dataset mixing (new)
+    dataset_mixing_mode: str = "single"  # "single" or "mixed"
+    datasets: Optional[list] = None  # List of {"path": str, "weight": float, "type": str, "name": str}
+    # Example: [{"path": "data/tulu_train", "weight": 0.5, "type": "chat", "name": "tulu-v2"},
+    #           {"path": "data/openhermes_train", "weight": 0.5, "type": "chat", "name": "openhermes"}]
+    
+    # Independent validation datasets (optional)
+    val_datasets: Optional[list] = None  # Same format as datasets, but for validation only
+    # If set, overrides val_path from datasets. Allows training on one dataset, validating on a mix.
+    # Example: [{"path": "data/tulu_val", "weight": 0.5, "type": "chat", "name": "tulu-v2"},
+    #           {"path": "data/openhermes_val", "weight": 0.5, "type": "chat", "name": "openhermes"}]
     
     # Training
     output_dir: str = "./checkpoints"
     resume_from_checkpoint: Optional[str] = None  # Path to checkpoint dir to resume from
-    num_epochs: int = 1
-    max_steps: Optional[int] = None
+    num_epochs: int = 1  # Only used if max_steps is None (not recommended with continuous loop)
+    max_steps: Optional[int] = None  # Primary training limit - will loop through data until reached
     per_device_batch_size: int = 2
     gradient_accumulation_steps: int = 8
     learning_rate: float = 1e-5
@@ -80,13 +94,13 @@ class TrainConfig:
     warmup_steps: int = 100
     lr_scheduler: str = "cosine"
     max_grad_norm: float = 1.0
-    save_steps: int = 500
+    save_steps: Union[int, None] = None
     eval_steps: int = 500
     eval_batches: int = 100
     logging_steps: int = 10
     seed: int = 42
     verbose: bool = False
-    checkpoint_activations: bool = False
+    checkpoint_activations: bool = True
     
     # Distributed
     strategy: str = "ddp"
@@ -129,6 +143,11 @@ class TrainConfig:
             config.val_path = data["data"].get("val_path", config.val_path)
             config.max_seq_length = data["data"].get("max_seq_length", config.max_seq_length)
             config.num_workers = data["data"].get("num_workers", config.num_workers)
+            config.split_long_sequences = data["data"].get("split_long_sequences", config.split_long_sequences)
+            config.dataset_mixing_mode = data["data"].get("dataset_mixing_mode", config.dataset_mixing_mode)
+            config.datasets = data["data"].get("datasets", config.datasets)
+            config.val_datasets = data["data"].get("val_datasets", config.val_datasets)
+            config.split_long_sequences = data["data"].get("split_long_sequences", config.split_long_sequences)
         
         if "training" in data:
             t = data["training"]
@@ -174,139 +193,6 @@ class TrainConfig:
             config.gradient_filter_log_every = gf.get("log_every_n_steps", config.gradient_filter_log_every)
         
         return config
-
-
-class TextDataset(Dataset):
-    """Simple text dataset for language model training."""
-    
-    def __init__(
-        self,
-        data_path: str,
-        tokenizer,
-        max_seq_length: int = 512,
-    ):
-        self.tokenizer = tokenizer
-        self.max_seq_length = max_seq_length
-        self.examples = []
-        
-        # Load data
-        if data_path.endswith(".jsonl"):
-            self._load_jsonl(data_path)
-        else:
-            # Assume it's a directory with HF dataset
-            self._load_hf_dataset(data_path)
-    
-    def _load_jsonl(self, path: str):
-
-        with open(path, "r") as f:
-            for line in f:
-                data = json.loads(line)
-                text = data.get("text", data.get("content", ""))
-                if text.strip():
-                    self.examples.append(text)
-    
-    def _load_hf_dataset(self, path: str):
-        
-        dataset = load_from_disk(path)
-        for example in dataset:
-            text = example.get("text", example.get("content", ""))
-            if text.strip():
-                self.examples.append(text)
-    
-    def __len__(self):
-        return len(self.examples)
-    
-    def __getitem__(self, idx):
-        text = self.examples[idx]
-        
-        # Tokenize
-        encodings = self.tokenizer(
-            text,
-            truncation=True,
-            max_length=self.max_seq_length,
-            padding="max_length",
-            return_tensors="pt",
-        )
-        
-        input_ids = encodings["input_ids"].squeeze(0)
-        attention_mask = encodings["attention_mask"].squeeze(0)
-        
-        # Labels are same as input_ids for causal LM
-        labels = input_ids.clone()
-        # Mask padding tokens in labels
-        labels[attention_mask == 0] = -100
-        
-        return {
-            "input_ids": input_ids,
-            "attention_mask": attention_mask,
-            "labels": labels,
-        }
-
-
-class PreTokenizedDataset(Dataset):
-    """Dataset for pre-tokenized data (no tokenization at runtime)."""
-    
-    def __init__(self, data_path: str, max_seq_length: int = 2048):
-        """
-        Load pre-tokenized data.
-        
-        Args:
-            data_path: Path to directory containing tokenized_data.pt or
-                      path to HuggingFace dataset directory with tokenized data
-        """
-        self.data_path = data_path
-        self.max_seq_length = max_seq_length
-        # Check if it's a .pt file or directory
-        if os.path.isfile(data_path) and data_path.endswith(".pt"):
-            # Load from .pt file
-            print(f"Loading pre-tokenized data from {data_path}...")
-            self.data = torch.load(data_path)
-            self.is_hf_dataset = False
-        elif os.path.isdir(data_path):
-            # Check for tokenized_data.pt in directory
-            pt_path = os.path.join(data_path, "tokenized_data.pt")
-            if os.path.exists(pt_path):
-                print(f"Loading pre-tokenized data from {pt_path}...")
-                self.data = torch.load(pt_path)
-                self.is_hf_dataset = False
-            else:
-                # Try loading as HuggingFace dataset
-                print(f"Loading pre-tokenized HF dataset from {data_path}...")
-                self.data = load_from_disk(data_path)
-                # Set format to torch to avoid repeated tensor conversions
-                self.data.set_format(type="torch", columns=["input_ids", "attention_mask"])
-                self.is_hf_dataset = True
-        else:
-            raise ValueError(f"Invalid data path: {data_path}")
-        
-        print(f"Loaded {len(self.data)} pre-tokenized examples")
-    
-    def __len__(self):
-        return len(self.data)
-    
-    def __getitem__(self, idx):
-        if self.is_hf_dataset:
-            example = self.data[idx]
-            # Data is already in tensor format due to set_format()
-            input_ids = example["input_ids"][:self.max_seq_length]
-            attention_mask = example["attention_mask"][:self.max_seq_length]
-            
-            # Create labels from input_ids if not present
-            if "labels" in example:
-                labels = example["labels"][:self.max_seq_length]
-            else:
-                labels = input_ids.clone()
-                # Mask padding tokens in labels
-                labels[attention_mask == 0] = -100
-            
-            return {
-                "input_ids": input_ids,
-                "attention_mask": attention_mask,
-                "labels": labels,
-            }
-        else:
-            # Data is already in tensor format
-            return self.data[idx][:self.max_seq_length]
 
 
 def get_lr_scheduler(optimizer, config: TrainConfig, num_training_steps: int):
@@ -496,7 +382,7 @@ def train(config: TrainConfig):
         # Create new run with unique ID
         run_id = datetime.now().strftime("%Y%m%d_%H%M%S")
         config.output_dir = os.path.join(config.output_dir, f"run_{run_id}")
-        if is_main_process(rank):
+        if is_main_process(rank) and config.save_steps is not None:
             print(f"New run: Checkpoints will be saved to {config.output_dir}")
             Path(config.output_dir).mkdir(parents=True, exist_ok=True)
     
@@ -610,50 +496,179 @@ def train(config: TrainConfig):
     
     # Create dataset and dataloader
     if is_main_process(rank):
-        print(f"Loading dataset from {config.train_path}...")
+        print(f"\n{'='*80}")
+        print("LOADING DATASETS")
+        print(f"{'='*80}")
+        print(f"Mode: {config.dataset_mixing_mode}")
     
-    # Check if data is pre-tokenized
-    is_pretokenized = False
-    if os.path.isdir(config.train_path):
-        # Check for tokenized_data.pt or HF dataset with tokenized columns
-        if os.path.exists(os.path.join(config.train_path, "tokenized_data.pt")):
-            is_pretokenized = True
-        elif os.path.exists(os.path.join(config.train_path, "dataset_info.json")):
-            # HF dataset - check if it has tokenized columns
-            try:
-                dataset_test = load_from_disk(config.train_path)
-                if "input_ids" in dataset_test.column_names:
+    # Helper function to load a single dataset with type detection
+    def load_single_dataset(data_path: str, dataset_name: str = "unknown", dataset_type: str = "auto"):
+        """Load a single dataset with automatic type detection."""
+        # Check if data is pre-tokenized
+        is_pretokenized = False
+        is_chat = False
+        
+        # First, always check for and adjust path to tokenized subdirectory if it exists
+        if os.path.isdir(data_path):
+            # Check for tokenized data in subdirectory (common from download script)
+            if os.path.exists(os.path.join(data_path, "tokenized/dataset_info.json")):
+                data_path = os.path.join(data_path, "tokenized")
+                is_pretokenized = True
+            
+            # Check for metadata (saved alongside tokenized dir)
+            parent_dir = os.path.dirname(data_path) if data_path.endswith("/tokenized") else data_path
+            metadata_path = os.path.join(parent_dir, "metadata.json")
+            if os.path.exists(metadata_path):
+                with open(metadata_path, "r") as f:
+                    metadata = json.load(f)
+                    is_chat = metadata.get("is_chat", False)
                     is_pretokenized = True
-            except:
-                pass
-    elif config.train_path.endswith(".pt"):
-        is_pretokenized = True
+            # Check if current path is an HF dataset with tokenized columns
+            elif os.path.exists(os.path.join(data_path, "dataset_info.json")):
+                try:
+                    dataset_test = load_from_disk(data_path)
+                    if "input_ids" in dataset_test.column_names:
+                        is_pretokenized = True
+                except:
+                    pass
+        elif data_path.endswith(".pt"):
+            is_pretokenized = True
+        
+        # Override with explicit type if provided
+        if dataset_type == "chat":
+            is_chat = True
+            is_pretokenized = True
+        elif dataset_type == "pretokenized":
+            is_pretokenized = True
+        elif dataset_type == "text":
+            is_pretokenized = False
+        
+        # Load appropriate dataset class
+        if is_pretokenized:
+            if is_chat:
+                return ConversationalDataset(
+                    data_path, 
+                    max_seq_length=config.max_seq_length, 
+                    dataset_name=dataset_name,
+                    split_long_sequences=config.split_long_sequences
+                )
+            else:
+                return PreTokenizedDataset(
+                    data_path, 
+                    max_seq_length=config.max_seq_length,
+                    split_long_sequences=config.split_long_sequences
+                )
+        else:
+            return TextDataset(data_path, tokenizer, max_seq_length=config.max_seq_length)
     
-    if is_pretokenized:
+    # Load datasets based on mode
+    if config.dataset_mixing_mode == "mixed" and config.datasets:
+        # Mixed mode: load multiple datasets with weights
         if is_main_process(rank):
-            print("Using pre-tokenized dataset (no runtime tokenization)")
-        full_dataset = PreTokenizedDataset(config.train_path, max_seq_length=config.max_seq_length)
+            print(f"\nLoading {len(config.datasets)} training datasets:")
+        
+        train_datasets_with_weights = []
+        val_datasets_with_weights = []
+        
+        for ds_config in config.datasets:
+            ds_path = ds_config["path"]
+            ds_weight = ds_config.get("weight", 1.0)
+            ds_type = ds_config.get("type", "auto")
+            ds_name = ds_config.get("name", os.path.basename(ds_path))
+            
+            if is_main_process(rank):
+                print(f"  - {ds_name}: {ds_path} (weight={ds_weight}, type={ds_type})")
+            
+            # Load train dataset
+            train_ds = load_single_dataset(ds_path, ds_name, ds_type)
+            train_datasets_with_weights.append((train_ds, ds_weight))
+            
+            # Load validation dataset (assume _val suffix or separate path)
+            val_path = ds_config.get("val_path")
+            if val_path is None:
+                # Auto-detect: replace _train with _val
+                if ds_path.endswith("_train"):
+                    val_path = ds_path[:-6] + "_val"
+                elif ds_path.endswith("_train/"):
+                    val_path = ds_path[:-7] + "_val/"
+                elif "/train" in ds_path:
+                    val_path = ds_path.replace("/train", "/val")
+                else:
+                    # Fallback: try adding _val suffix
+                    val_path = ds_path.rstrip("/") + "_val"
+            
+            if os.path.exists(val_path) or os.path.exists(os.path.join(val_path, "tokenized")):
+                val_ds = load_single_dataset(val_path, ds_name, ds_type)
+                val_datasets_with_weights.append((val_ds, ds_weight))
+            else:
+                if is_main_process(rank):
+                    print(f"    Warning: No validation set found at {val_path}, will split train set")
+                # Split train dataset 80/20
+                train_size = int(0.8 * len(train_ds))
+                val_size = len(train_ds) - train_size
+                generator = torch.Generator().manual_seed(config.seed)
+                train_subset, val_subset = torch.utils.data.random_split(
+                    train_ds, [train_size, val_size], generator=generator
+                )
+                # Replace train_ds with subset
+                train_datasets_with_weights[-1] = (train_subset, ds_weight)
+                val_datasets_with_weights.append((val_subset, ds_weight))
+        
+        # Create mixed training dataset
+        train_dataset = MixedDataset(train_datasets_with_weights)
+        
+        # Check if we have independent validation datasets
+        if config.val_datasets:
+            # Use independent validation dataset configuration
+            if is_main_process(rank):
+                print(f"\nLoading {len(config.val_datasets)} validation datasets (independent):")
+            
+            val_datasets_with_weights = []
+            for val_config in config.val_datasets:
+                val_path = val_config["path"]
+                val_weight = val_config.get("weight", 1.0)
+                val_type = val_config.get("type", "auto")
+                val_name = val_config.get("name", os.path.basename(val_path))
+                
+                if is_main_process(rank):
+                    print(f"  - {val_name}: {val_path} (weight={val_weight}, type={val_type})")
+                
+                val_ds = load_single_dataset(val_path, val_name, val_type)
+                val_datasets_with_weights.append((val_ds, val_weight))
+            
+            val_dataset = MixedDataset(val_datasets_with_weights)
+        else:
+            # Use mirrored validation from training datasets (old behavior)
+            val_dataset = MixedDataset(val_datasets_with_weights)
+        
+        if is_main_process(rank):
+            print(f"\nMixed training dataset: {len(train_dataset):,} samples")
+            print(f"Mixed validation dataset: {len(val_dataset):,} samples")
+            if config.val_datasets:
+                print(f"  (Using independent validation datasets)")
+    
     else:
+        # Single mode: backward compatible with train_path
         if is_main_process(rank):
-            print("Using raw text dataset (tokenizing at runtime)")
-        full_dataset = TextDataset(
-            config.train_path,
-            tokenizer,
-            max_seq_length=config.max_seq_length,
+            print(f"\nLoading single dataset from {config.train_path}...")
+        
+        full_dataset = load_single_dataset(config.train_path, "single_dataset", "auto")
+        
+        # Do 80/20 train/val split
+        train_size = int(0.8 * len(full_dataset))
+        val_size = len(full_dataset) - train_size
+        
+        # Set seed for reproducible split
+        generator = torch.Generator().manual_seed(config.seed)
+        train_dataset, val_dataset = torch.utils.data.random_split(
+            full_dataset, [train_size, val_size], generator=generator
         )
-    
-    # Do 80/20 train/val split
-    train_size = int(0.8 * len(full_dataset))
-    val_size = len(full_dataset) - train_size
-    
-    # Set seed for reproducible split
-    generator = torch.Generator().manual_seed(config.seed)
-    train_dataset, val_dataset = torch.utils.data.random_split(
-        full_dataset, [train_size, val_size], generator=generator
-    )
+        
+        if is_main_process(rank):
+            print(f"Dataset split: {train_size:,} train, {val_size:,} validation")
     
     if is_main_process(rank):
-        print(f"Dataset split: {train_size} train, {val_size} validation")
+        print(f"{'='*80}\n")
     
     # Create train dataloader
     if world_size > 1:
@@ -693,13 +708,14 @@ def train(config: TrainConfig):
     
     # Calculate training steps
     num_update_steps_per_epoch = len(train_loader) // config.gradient_accumulation_steps
-    num_training_steps = config.max_steps or (num_update_steps_per_epoch * config.num_epochs)
+    num_training_steps = config.max_steps if config.max_steps else (num_update_steps_per_epoch * config.num_epochs)
     
     if is_main_process(rank):
         print(f"Training examples: {len(train_dataset)}")
         print(f"Validation examples: {len(val_dataset)}")
         print(f"Steps per epoch: {num_update_steps_per_epoch}")
         print(f"Total training steps: {num_training_steps}")
+        print(f"Training will loop through data until {num_training_steps} steps are reached")
     
     # Create optimizer
     optimizer = torch.optim.AdamW(
@@ -767,13 +783,14 @@ def train(config: TrainConfig):
     start_time = time.time()
     last_log_time = start_time
     last_log_step = 0
+    epoch_counter = 0  # Track how many times we've cycled through the data
     
     if is_main_process(rank):
         print("Starting training...")
     
-    for epoch in range(config.num_epochs):
+    while global_step < num_training_steps:
         if train_sampler is not None:
-            train_sampler.set_epoch(epoch)
+            train_sampler.set_epoch(epoch_counter)
         
         for step, batch in enumerate(train_loader):
             # Move batch to device with non-blocking transfer
@@ -781,80 +798,108 @@ def train(config: TrainConfig):
             attention_mask = batch["attention_mask"].to(device, non_blocking=True)
             labels = batch["labels"].to(device, non_blocking=True)
             
-            # Forward pass with autocast
-            with torch.amp.autocast("cuda", dtype=autocast_dtype):
-                # Get model reference (handle DDP)
-                base_model = model.module if hasattr(model, "module") else model
-                
-                # Forward pass - request embeddings if gradient filtering is enabled
-                need_embeddings = grad_manager is not None and config.gradient_filter_enabled
-                
-                outputs = model(
-                    input_ids=input_ids,
-                    attention_mask=attention_mask,
-                    labels=labels,
-                    output_embeddings=need_embeddings,
-                )
-                loss = outputs["loss"]
+            # Get model reference (handle DDP)
+            base_model = model.module if hasattr(model, "module") else model
             
-            # Gradient filtering path (single forward, targeted embedding grad computation)
+            # Gradient filtering path: Probe → Mask → Real Forward → Backward
             if grad_manager is not None and config.gradient_filter_enabled:
-                masked_loss = outputs["loss"] / config.gradient_accumulation_steps
-                # embeddings = outputs["embeddings"]  # [batch, seq, hidden]
-                # logits = outputs["logits"]  # [batch, seq, vocab]
+                # Forward pass to get embeddings for gradient computation
+                with torch.amp.autocast("cuda", dtype=autocast_dtype):
+                    probe_outputs = model(
+                        input_ids=input_ids,
+                        attention_mask=attention_mask,
+                        labels=labels,
+                        output_embeddings=True,
+                    )
+                    probe_embeddings = probe_outputs["embeddings"]  # [batch, seq, hidden]
+                    probe_logits = probe_outputs["logits"]  # [batch, seq, vocab]
+                    
+                    # Compute probe loss (same logic as masked loss but without filtering)
+                    probe_loss = grad_manager.compute_masked_loss(
+                        logits=probe_logits,
+                        labels=labels,
+                        filter_mask=torch.zeros_like(attention_mask, dtype=torch.bool),  # No masking for probe
+                        vocab_size=base_model.config.vocab_size,
+                        gradient_accumulation_steps=config.gradient_accumulation_steps,
+                    )
                 
-                # # Use torch.autograd.grad to compute ONLY embedding gradients
-                # # This does NOT accumulate gradients into model parameters
-                # # retain_graph=True so we can do the real backward later
-                # if scaler is not None:
-                #     scaled_loss = scaler.scale(loss)
-                #     (embedding_grads,) = torch.autograd.grad(
-                #         scaled_loss,
-                #         embeddings,
-                #         retain_graph=True,
-                #         create_graph=False,
-                #     )
-                # else:
-                #     (embedding_grads,) = torch.autograd.grad(
-                #         loss,
-                #         embeddings,
-                #         retain_graph=True,
-                #         create_graph=False,
-                #     )
+                # Compute embedding gradients WITHOUT retain_graph (self-contained)
+                if scaler is not None:
+                    # Scale the probe loss for mixed precision
+                    scaled_probe_loss = scaler.scale(probe_loss)
+                    (embedding_grads,) = torch.autograd.grad(
+                        scaled_probe_loss,
+                        probe_embeddings,
+                        retain_graph=False,
+                        create_graph=False,
+                    )
+                    # Manually unscale gradients before computing norms
+                    embedding_grads = embedding_grads / scaler.get_scale()
+                else:
+                    (embedding_grads,) = torch.autograd.grad(
+                        probe_loss,
+                        probe_embeddings,
+                        retain_graph=False,
+                        create_graph=False,
+                    )
                 
-                # # Compute token-level gradient norms
-                # grad_norms = torch.norm(embedding_grads, dim=-1)  # [batch, seq]
+                # Compute token-level gradient norms
+                grad_norms = torch.norm(embedding_grads, dim=-1)  # [batch, seq]
                 
-                # # Compute filter mask based on Z-score thresholds
-                # filter_mask = grad_manager.compute_mask(grad_norms, attention_mask)
+                # Compute filter mask based on Z-score thresholds
+                filter_mask = grad_manager.compute_mask(grad_norms, attention_mask)
                 
-                # # Compute masked loss using the SAME logits (graph is retained)
-                # with torch.amp.autocast("cuda", dtype=autocast_dtype):
-                #     masked_loss = grad_manager.compute_masked_loss(
-                #         logits=logits,
-                #         labels=labels,
-                #         filter_mask=filter_mask,
-                #         vocab_size=base_model.config.vocab_size,
-                #         gradient_accumulation_steps=config.gradient_accumulation_steps,
-                #     )
-
-                # Now do the actual backward that accumulates gradients for optimizer
+                # Forward pass again to get fresh computation graph
+                with torch.amp.autocast("cuda", dtype=autocast_dtype):
+                    real_outputs = model(
+                        input_ids=input_ids,
+                        attention_mask=attention_mask,
+                        labels=labels,
+                        output_embeddings=False,  # Don't need embeddings for real pass
+                    )
+                    real_logits = real_outputs["logits"]
+                    
+                    # Compute masked loss with filter_mask applied
+                    masked_loss = grad_manager.compute_masked_loss(
+                        logits=real_logits,
+                        labels=labels,
+                        filter_mask=filter_mask,
+                        vocab_size=base_model.config.vocab_size,
+                        gradient_accumulation_steps=config.gradient_accumulation_steps,
+                    )
+                
+                # Standard backward on fresh graph
                 if scaler is not None:
                     scaler.scale(masked_loss).backward()
                 else:
                     masked_loss.backward()
                 
                 loss = masked_loss  # Use masked loss for logging
+                
             else:
-                embeddings = outputs["embeddings"]  # [batch, seq, hidden]
-                logits = outputs["logits"]  # [batch, seq, vocab]
-                loss = grad_manager.compute_masked_loss(
-                        logits=logits,
+                # Single forward pass
+                with torch.amp.autocast("cuda", dtype=autocast_dtype):
+                    outputs = model(
+                        input_ids=input_ids,
+                        attention_mask=attention_mask,
                         labels=labels,
-                        filter_mask=torch.zeros_like(attention_mask, dtype=torch.bool),  # No masking
-                        vocab_size=base_model.config.vocab_size,
-                        gradient_accumulation_steps=config.gradient_accumulation_steps,
+                        output_embeddings=False,
                     )
+                    
+                    # Use compute_masked_loss if grad_manager exists (for consistency)
+                    if grad_manager is not None:
+                        logits = outputs["logits"]
+                        loss = grad_manager.compute_masked_loss(
+                            logits=logits,
+                            labels=labels,
+                            filter_mask=torch.zeros_like(attention_mask, dtype=torch.bool),  # No masking
+                            vocab_size=base_model.config.vocab_size,
+                            gradient_accumulation_steps=config.gradient_accumulation_steps,
+                        )
+                    else:
+                        # Standard loss computation when gradient filtering is completely disabled
+                        loss = outputs["loss"] / config.gradient_accumulation_steps
+                
                 # Standard single-pass backward
                 if scaler is not None:
                     scaler.scale(loss).backward()
@@ -917,7 +962,6 @@ def train(config: TrainConfig):
                         log_dict = {
                             "train/loss": avg_loss,
                             "train/learning_rate": lr,
-                            "train/epoch": epoch,
                             "train/global_step": global_step,
                             "speed/steps_per_sec": steps_per_sec,
                             "speed/samples_per_sec": samples_per_sec,
@@ -951,14 +995,18 @@ def train(config: TrainConfig):
                         }, step=global_step)
                 
                 # Save checkpoint
-                if global_step % config.save_steps == 0:
+                if config.save_steps is not None and global_step % config.save_steps == 0:
                     save_checkpoint(model, optimizer, scheduler, global_step, config, rank, grad_manager)
                 
                 # Check max steps
-                if config.max_steps and global_step >= config.max_steps:
+                if global_step >= num_training_steps:
                     break
         
-        if config.max_steps and global_step >= config.max_steps:
+        # Increment epoch counter when we finish a pass through the data
+        epoch_counter += 1
+        
+        # Break out of while loop if we've reached target steps
+        if global_step >= num_training_steps:
             break
     
     # Final save
@@ -991,7 +1039,7 @@ def main():
     parser.add_argument(
         "--config",
         type=str,
-        default="train_config.json",
+        default="configs/train_config.json",
         help="Path to training config JSON",
     )
     parser.add_argument(

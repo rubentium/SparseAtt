@@ -1,0 +1,83 @@
+{
+  "model": {
+    "path": "../qwen3_06b_base",
+    "dtype": "bfloat16",
+    "init_from_scratch": true
+  },
+  "data": {
+    "dataset_mixing_mode": "mixed",
+    "datasets": [
+      {
+        "path": "data/pile_train",
+        "weight": 1.0,
+        "type": "pretokenized",
+        "name": "pile",
+        "comment": "Training only on Pile dataset"
+      },
+      {
+        "path": "data/tulu-v3_train",
+        "weight": 0.1,
+        "type": "chat",
+        "name": "tulu-v3",
+        "comment": "Training only on Tulu-v3 dataset"
+      }
+    ],
+    "val_datasets": [
+      {
+        "path": "data/tulu_val",
+        "weight": 0.5,
+        "type": "chat",
+        "name": "tulu-v2",
+        "comment": "Validate on 50% Tulu"
+      },
+      {
+        "path": "data/openhermes_val",
+        "weight": 0.5,
+        "type": "chat",
+        "name": "openhermes",
+        "comment": "Validate on 50% OpenHermes"
+      }
+    ],
+    "max_seq_length": 512,
+    "num_workers": 8,
+    "split_long_sequences": true
+  },
+  "training": {
+    "output_dir": "./checkpoints",
+    "max_steps": 50000,
+    "per_device_batch_size": 8,
+    "gradient_accumulation_steps": 8,
+    "learning_rate": 1e-3,
+    "weight_decay": 0.01,
+    "warmup_steps": 100,
+    "lr_scheduler": "cosine",
+    "max_grad_norm": 1.0,
+    "save_steps": null,
+    "eval_steps": 500,
+    "eval_batches": 100,
+    "logging_steps": 10,
+    "seed": 42,
+    "verbose": false,
+    "checkpoint_activations": false
+  },
+  "distributed": {
+    "strategy": "ddp",
+    "mixed_precision": "bf16"
+  },
+  "wandb": {
+    "enabled": false,
+    "project": "qwen3-pile-train-chat-eval",
+    "name": "pile-train-mixed-chat-val",
+    "tags": ["independent-validation", "instruction-eval", "generalization"]
+  },
+  "flash_attention": true,
+    "gradient_filter": {
+        "enabled": true,
+        "window_size": 100,
+        "n_upper": 5.0,
+        "n_lower": 5.0,
+        "warmup_steps": 2000,
+        "min_window_size": 50,
+        "sync_distributed": true
+    }
+}

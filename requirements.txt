@@ -8,6 +8,7 @@ accelerate>=0.24.0
 zstandard>=0.21.0
 tqdm>=4.65.0
 torchinfo>=1.8.0
+numpy>=2.0.0
 
 # you have to download the flash-attn module separately when this entire list of requirements is installed
 # pip install flash-attn

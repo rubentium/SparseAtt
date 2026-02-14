@@ -8,10 +8,9 @@ Identifies and masks outlier tokens based on Z-score thresholding.
 import math
 from collections import deque
 from dataclasses import dataclass
-from typing import Optional, Dict, List, Tuple
+from typing import Dict, List, Tuple
 
 import torch
-import torch.nn as nn
 import torch.nn.functional as F
 import torch.distributed as dist
 
@@ -123,8 +122,7 @@ class TokenGradientManager:
         if not self.warmup_complete or len(self.window) < self.config.min_window_size:
             # Return zero mask (no tokens masked)
             filter_mask = torch.zeros_like(attention_mask, dtype=torch.bool)
-            
-            # Still accumulate minibatch mean for window building (only valid tokens)
+            # Compute the minibatch mean from ALL valid tokens (before filtering)
             valid_norms = grad_norms[attention_mask.bool()]
             if valid_norms.numel() > 0:
                 minibatch_mean = valid_norms.mean().item()
@@ -138,7 +136,8 @@ class TokenGradientManager:
         # Handle edge case: no variance
         if std_dev < 1e-8:
             filter_mask = torch.zeros_like(attention_mask, dtype=torch.bool)
-            # Still accumulate minibatch mean
+            # Compute the minibatch mean from ALL valid tokens (before filtering)
+    
             valid_norms = grad_norms[attention_mask.bool()]
             if valid_norms.numel() > 0:
                 minibatch_mean = valid_norms.mean().item()
@@ -154,10 +153,9 @@ class TokenGradientManager:
         
         # Combine masks: outlier OR padding
         filter_mask = (upper_outliers | lower_outliers) & attention_mask.bool()
-        
-        # Accumulate per-minibatch mean norm for window update
-        keep_mask = (~filter_mask) & attention_mask.bool()
-        valid_norms = grad_norms[keep_mask]
+
+        # Compute the minibatch mean from ALL valid tokens (before filtering)
+        valid_norms = grad_norms[attention_mask.bool()]
         if valid_norms.numel() > 0:
             minibatch_mean = valid_norms.mean().item()
             self.current_step_minibatch_means.append(minibatch_mean)
