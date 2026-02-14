@@ -206,7 +206,6 @@ TokenPrune/
 ├── checkpoints/                # Saved checkpoints (checkpoint-*/)
 ├── wandb/                      # Optional experiment runs / logs
 ├── requirements.txt            # Python dependencies
-├── DATASET_GUIDE.md            # Detailed dataset and tokenization docs
 └── README.md                   # This file
 ```
 
