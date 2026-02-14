@@ -247,8 +247,6 @@ python train.py --config train_config.json --download_data --dataset pile --num_
 torchrun --nproc_per_node=4 train.py --config train_config.json --download_data --dataset pile --num_shards 10
 ```
 
-**For complete documentation, see [DATASET_GUIDE.md](DATASET_GUIDE.md)**
-
 ## Dataset Options
 
 ### The Pile
