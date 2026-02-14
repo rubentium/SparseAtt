@@ -31,6 +31,12 @@ DATASET_REGISTRY = {
         "text_field": "chosen",
         "is_chat": True,
         "description": "Tulu-v3.1-8b instruction tuning dataset (newer version with more data)"
+    },
+    "slimpajama": {
+        "hf_name": "DKYoon/SlimPajama-6B",
+        "text_field": "text",
+        "is_chat": False,
+        "description": "SlimPajama 6B token dataset"
     }
 }
 

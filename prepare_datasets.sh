@@ -65,12 +65,15 @@ download_dataset() {
 DOWNLOAD_PILE=false
 DOWNLOAD_TULU=false
 DOWNLOAD_OPENHERMES=false
+DOWNLOAD_TULU_V3=false
+DOWNLOAD_SLIMPJAMA=false
 DOWNLOAD_ALL=false
 
 PILE_SHARDS=100
 TULU_SHARDS=500
 OPENHERMES_SHARDS=300
 TULU_V3_SHARDS=1000
+SLIMPJAMA_SHARDS=1000
 
 while [[ $# -gt 0 ]]; do
     case $1 in
@@ -94,6 +97,14 @@ while [[ $# -gt 0 ]]; do
             DOWNLOAD_OPENHERMES=true
             shift
             ;;
+        --slimpajama)
+            DOWNLOAD_SLIMPJAMA=true
+            shift
+            ;;
+        --slimpajama-shards)
+            SLIMPJAMA_SHARDS="$2"
+            shift 2
+            ;;
         --pile-shards)
             PILE_SHARDS="$2"
             shift 2
@@ -108,6 +119,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --openhermes-shards)
             OPENHERMES_SHARDS="$2"
+            shift 2
+            ;;
+        --slimpajama-shards)
+            SLIMPJAMA_SHARDS="$2"
             shift 2
             ;;
         --tokenizer)
@@ -131,10 +146,12 @@ while [[ $# -gt 0 ]]; do
             echo "  --tulu               Download Tulu-v2 dataset"
             echo "  --tulu-v3            Download Tulu-v3.1-8b dataset"
             echo "  --openhermes         Download OpenHermes-2.5 dataset"
+            echo "  --slimpajama         Download SlimPajama-6B dataset"
             echo "  --pile-shards N      Number of shards for Pile (default: 100 = 1M samples)"
             echo "  --tulu-shards N      Number of shards for Tulu (default: 50 = 500K samples)"
             echo "  --tulu-v3-shards N   Number of shards for Tulu-v3.1-8b (default: 1000 = 10M samples)"
             echo "  --openhermes-shards N Number of shards for OpenHermes (default: 30 = 300K samples)"
+            echo "  --slimpajama-shards N Number of shards for SlimPajama-6B (default: 1000 = 10M samples)"
             echo "  --tokenizer PATH     Path to tokenizer (default: ../qwen3_06b_base)"
             echo "  --data-dir PATH      Data directory (default: ./data)"
             echo "  --max-length N       Maximum sequence length (default: 10000)"
@@ -161,10 +178,11 @@ if [ "$DOWNLOAD_ALL" = true ]; then
     DOWNLOAD_TULU=true
     DOWNLOAD_OPENHERMES=true
     DOWNLOAD_TULU_V3=true
+    DOWNLOAD_SLIMPJAMA=true
 fi
 
 # Check if at least one dataset is selected
-if [ "$DOWNLOAD_PILE" = false ] && [ "$DOWNLOAD_TULU" = false ] && [ "$DOWNLOAD_OPENHERMES" = false ]&& [ "$DOWNLOAD_TULU_V3" = false ]; then
+if [ "$DOWNLOAD_PILE" = false ] && [ "$DOWNLOAD_TULU" = false ] && [ "$DOWNLOAD_OPENHERMES" = false ] && [ "$DOWNLOAD_TULU_V3" = false ] && [ "$DOWNLOAD_SLIMPJAMA" = false ]; then
     print_warning "No datasets selected. Use --help for usage information."
     exit 1
 fi
@@ -210,6 +228,13 @@ if [ "$DOWNLOAD_TULU_V3" = true ]; then
     echo ""
 fi
 
+if [ "$DOWNLOAD_SLIMPJAMA" = true ]; then
+    print_info "Downloading SlimPajama-6B (${SLIMPJAMA_SHARDS} shards = $((SLIMPJAMA_SHARDS * 10000)) samples)"
+    # Note: Ensure "slimpajama" is a valid name recognized by your download_and_tokenize.py script
+    download_dataset "slimpajama" "${DATA_DIR}/slimpajama" ${SLIMPJAMA_SHARDS} "false" || FAILED_DOWNLOADS+=("slimpajama")
+    echo ""
+fi
+
 # Summary
 echo ""
 print_info "====================================="
@@ -223,6 +248,8 @@ if [ ${#FAILED_DOWNLOADS[@]} -eq 0 ]; then
     [ "$DOWNLOAD_PILE" = true ] && echo "  - Pile: ${DATA_DIR}/pile_train/ and ${DATA_DIR}/pile_val/"
     [ "$DOWNLOAD_TULU" = true ] && echo "  - Tulu-v2: ${DATA_DIR}/tulu_train/ and ${DATA_DIR}/tulu_val/"
     [ "$DOWNLOAD_OPENHERMES" = true ] && echo "  - OpenHermes: ${DATA_DIR}/openhermes_train/ and ${DATA_DIR}/openhermes_val/"
+    [ "$DOWNLOAD_TULU_V3" = true ] && echo "  - Tulu-v3: ${DATA_DIR}/tulu-v3_train/ and ${DATA_DIR}/tulu-v3_val/"
+    [ "$DOWNLOAD_SLIMPJAMA" = true ] && echo "  - SlimPajama-6B: ${DATA_DIR}/slimpajama_train/ and ${DATA_DIR}/slimpajama_val/"
     echo ""
     print_info "Next steps:"
     echo "  1. Update train_config.json to use these datasets"
