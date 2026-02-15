@@ -315,6 +315,11 @@ def load_checkpoint(checkpoint_path: str, model, optimizer, scheduler, device, r
     scheduler.load_state_dict(training_state["scheduler"])
     step = training_state["step"]
     
+    # Load wandb run ID if present (for resuming)
+    wandb_run_id = training_state.get("wandb_run_id", None)
+    if wandb_run_id and is_main_process(rank):
+        print(f"Found wandb run ID: {wandb_run_id}")
+    
     # Load gradient manager state if present
     if grad_manager is not None:
         grad_manager_path = checkpoint_dir / "gradient_manager.pt"
@@ -327,7 +332,7 @@ def load_checkpoint(checkpoint_path: str, model, optimizer, scheduler, device, r
     if is_main_process(rank):
         print(f"Resumed from checkpoint at step {step}")
 
-    return step
+    return step, wandb_run_id
 
 
 def save_checkpoint(model, optimizer, scheduler, step, config: TrainConfig, rank: int, grad_manager: Optional[TokenGradientManager] = None):
@@ -345,11 +350,24 @@ def save_checkpoint(model, optimizer, scheduler, step, config: TrainConfig, rank
     torch.save(model_to_save.state_dict(), checkpoint_dir / "model.pt")
     
     # Save optimizer and scheduler
-    torch.save({
+    training_state = {
         "optimizer": optimizer.state_dict(),
         "scheduler": scheduler.state_dict(),
         "step": step,
-    }, checkpoint_dir / "training_state.pt")
+    }
+    
+    # Save wandb run ID if wandb is enabled (for resuming)
+    if config.wandb_enabled:
+        try:
+            import wandb
+            if wandb.run is not None:
+                training_state["wandb_run_id"] = wandb.run.id
+                if is_main_process(rank):
+                    print(f"Saved wandb run ID: {wandb.run.id}")
+        except (ImportError, AttributeError):
+            pass  # wandb not available or not initialized
+    
+    torch.save(training_state, checkpoint_dir / "training_state.pt")
     
     # Save gradient manager state
     if grad_manager is not None and config.gradient_filter_enabled:
@@ -373,11 +391,25 @@ def train(config: TrainConfig):
     torch.manual_seed(config.seed + rank)
     
     # Generate unique run ID and update output directory
+    # Also load wandb run ID if resuming from checkpoint
+    wandb_run_id = None
     if config.resume_from_checkpoint:
         # When resuming, use the same output directory as the checkpoint
         config.output_dir = str(Path(config.resume_from_checkpoint).parent)
         if is_main_process(rank):
             print(f"Resuming: Using existing output directory {config.output_dir}")
+        
+        # Load wandb run ID from checkpoint (if available)
+        training_state_path = Path(config.resume_from_checkpoint) / "training_state.pt"
+        if training_state_path.exists():
+            try:
+                training_state = torch.load(training_state_path, map_location="cpu")
+                wandb_run_id = training_state.get("wandb_run_id", None)
+                if wandb_run_id and is_main_process(rank):
+                    print(f"Found wandb run ID for resuming: {wandb_run_id}")
+            except Exception as e:
+                if is_main_process(rank):
+                    print(f"Warning: Could not load wandb run ID from checkpoint: {e}")
     else:
         # Create new run with unique ID
         run_id = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -388,12 +420,25 @@ def train(config: TrainConfig):
     
     # Initialize wandb
     if config.wandb_enabled and is_main_process(rank):
-        wandb.init(
-            project=config.wandb_project,
-            name=config.wandb_name,
-            tags=config.wandb_tags,
-            config=vars(config),
-        )
+        if wandb_run_id:
+            # Resume existing wandb run
+            wandb.init(
+                id=wandb_run_id,
+                resume="must",
+                project=config.wandb_project,
+                name=config.wandb_name,
+                tags=config.wandb_tags,
+                config=vars(config),
+            )
+            print(f"Resumed wandb run: {wandb_run_id}")
+        else:
+            # Create new wandb run
+            wandb.init(
+                project=config.wandb_project,
+                name=config.wandb_name,
+                tags=config.wandb_tags,
+                config=vars(config),
+            )
     
     # Load tokenizer
     if is_main_process(rank):
@@ -761,7 +806,7 @@ def train(config: TrainConfig):
     # Load checkpoint if resuming
     global_step = 0
     if config.resume_from_checkpoint:
-        global_step = load_checkpoint(
+        global_step, _ = load_checkpoint(
             config.resume_from_checkpoint,
             model,
             optimizer,
