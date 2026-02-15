@@ -2,7 +2,7 @@
     "model": {
         "path": "../qwen3_06b_base",
         "dtype": "bfloat16",
-        "init_from_scratch": true
+        "init_from_scratch": false
     },
     "data": {
         "dataset_mixing_mode": "mixed",
@@ -10,29 +10,44 @@
         {
             "path": "data/tulu-v3_train",
             "val_path": "data/tulu-v3_val",
-            "weight": 1.0,
+            "weight": 0.5,
             "type": "chat",
             "name": "tulu-v3"
+        },
+        {
+            "path":"data/tulu-v3_train",
+            "val_path": "data/tulu-v3_val",
+            "weight": 0.5,
+            "type": "text",
+            "name": "tulu-v3-text"
+        },
+        {
+            "path":"data/fineweb_train",
+            "val_path": "data/fineweb_val",
+            "weight": 0.1,
+            "type": "text",
+            "name": "fineweb"
         }
         ],
-        "max_seq_length": 512,
+        "max_seq_length": 2048,
         "num_workers": 8,
-        "split_long_sequences": true
+        "split_long_sequences": false,
+        "pack_sequences": false
     },
     "training": {
         "output_dir": "./checkpoints",
         "resume_from_checkpoint": null,
         "max_steps": 50000,
-        "per_device_batch_size": 8,
-        "gradient_accumulation_steps": 8,
-        "learning_rate": 1e-3,
+        "per_device_batch_size": 4,
+        "gradient_accumulation_steps": 16,
+        "learning_rate": 5e-5,
         "weight_decay": 0.01,
         "warmup_steps": 500,
         "lr_scheduler": "cosine",
         "max_grad_norm": 1.0,
-        "save_steps": null,
-        "eval_steps": 500,
-        "eval_batches": 30,
+        "save_steps": 500,
+        "eval_steps": 125,
+        "eval_batches": 50,
         "logging_steps": 10,
         "seed": 42,
         "verbose": false,
@@ -43,18 +58,18 @@
         "mixed_precision": "bf16"
     },
     "wandb": {
-        "enabled": false,
-        "project": "qwen3-tokenprune",
+        "enabled": true,
+        "project": "qwen3-mixed-training",
         "name": null,
         "tags": ["qwen3", "0.6b"]
     },
     "flash_attention": true,
     "gradient_filter": {
-        "enabled": false,
+        "enabled": true,
         "window_size": 100,
         "n_upper": 5.0,
         "n_lower": 5.0,
-        "warmup_steps": 1000,
+        "warmup_steps": 50001,
         "min_window_size": 50,
         "sync_distributed": true
     }

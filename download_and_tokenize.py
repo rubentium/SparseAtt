@@ -38,6 +38,13 @@ DATASET_REGISTRY = {
         "is_chat": False,
         "description": "SlimPajama 6B token dataset"
     }
+    ,
+    "fineweb-edu": {
+        "hf_name": "HuggingFaceFW/fineweb-edu",
+        "text_field": "text",
+        "is_chat": False,
+        "description": "FineWeb EDU educational web dataset"
+    }
 }
 
 def get_stream_generator(dataset_name, split, num_samples, config=None):

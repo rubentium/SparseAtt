@@ -7,7 +7,7 @@ set -e  # Exit on error
 # Configuration
 TOKENIZER_PATH="../qwen3_06b_base"
 DATA_DIR="./data"
-MAX_LENGTH=10000
+MAX_LENGTH=2048
 NUM_PROC=$(($(nproc) - 1))
 
 # Colors for output
@@ -67,13 +67,15 @@ DOWNLOAD_TULU=false
 DOWNLOAD_OPENHERMES=false
 DOWNLOAD_TULU_V3=false
 DOWNLOAD_SLIMPJAMA=false
+DOWNLOAD_FINEWEB=false
 DOWNLOAD_ALL=false
 
-PILE_SHARDS=100
+PILE_SHARDS=500
 TULU_SHARDS=500
-OPENHERMES_SHARDS=300
-TULU_V3_SHARDS=1000
+OPENHERMES_SHARDS=500
+TULU_V3_SHARDS=500
 SLIMPJAMA_SHARDS=1000
+FINEWEB_SHARDS=500
 
 while [[ $# -gt 0 ]]; do
     case $1 in
@@ -100,6 +102,14 @@ while [[ $# -gt 0 ]]; do
         --slimpajama)
             DOWNLOAD_SLIMPJAMA=true
             shift
+            ;;
+        --fineweb)
+            DOWNLOAD_FINEWEB=true
+            shift
+            ;;
+        --fineweb-shards)
+            FINEWEB_SHARDS="$2"
+            shift 2
             ;;
         --slimpajama-shards)
             SLIMPJAMA_SHARDS="$2"
@@ -147,11 +157,13 @@ while [[ $# -gt 0 ]]; do
             echo "  --tulu-v3            Download Tulu-v3.1-8b dataset"
             echo "  --openhermes         Download OpenHermes-2.5 dataset"
             echo "  --slimpajama         Download SlimPajama-6B dataset"
+            echo "  --fineweb            Download FineWeb EDU dataset"
             echo "  --pile-shards N      Number of shards for Pile (default: 100 = 1M samples)"
             echo "  --tulu-shards N      Number of shards for Tulu (default: 50 = 500K samples)"
             echo "  --tulu-v3-shards N   Number of shards for Tulu-v3.1-8b (default: 1000 = 10M samples)"
             echo "  --openhermes-shards N Number of shards for OpenHermes (default: 30 = 300K samples)"
             echo "  --slimpajama-shards N Number of shards for SlimPajama-6B (default: 1000 = 10M samples)"
+            echo "  --fineweb-shards N   Number of shards for FineWeb EDU (default: 500 = 5M samples)"
             echo "  --tokenizer PATH     Path to tokenizer (default: ../qwen3_06b_base)"
             echo "  --data-dir PATH      Data directory (default: ./data)"
             echo "  --max-length N       Maximum sequence length (default: 10000)"
@@ -179,10 +191,11 @@ if [ "$DOWNLOAD_ALL" = true ]; then
     DOWNLOAD_OPENHERMES=true
     DOWNLOAD_TULU_V3=true
     DOWNLOAD_SLIMPJAMA=true
+    DOWNLOAD_FINEWEB=true
 fi
 
 # Check if at least one dataset is selected
-if [ "$DOWNLOAD_PILE" = false ] && [ "$DOWNLOAD_TULU" = false ] && [ "$DOWNLOAD_OPENHERMES" = false ] && [ "$DOWNLOAD_TULU_V3" = false ] && [ "$DOWNLOAD_SLIMPJAMA" = false ]; then
+if [ "$DOWNLOAD_PILE" = false ] && [ "$DOWNLOAD_TULU" = false ] && [ "$DOWNLOAD_OPENHERMES" = false ] && [ "$DOWNLOAD_TULU_V3" = false ] && [ "$DOWNLOAD_SLIMPJAMA" = false ] && [ "$DOWNLOAD_FINEWEB" = false ]; then
     print_warning "No datasets selected. Use --help for usage information."
     exit 1
 fi
@@ -235,6 +248,13 @@ if [ "$DOWNLOAD_SLIMPJAMA" = true ]; then
     echo ""
 fi
 
+if [ "$DOWNLOAD_FINEWEB" = true ]; then
+    print_info "Downloading FineWeb EDU (${FINEWEB_SHARDS} shards = $((FINEWEB_SHARDS * 10000)) samples)"
+    # Note: Ensure "fineweb-edu" is a valid name recognized by your download_and_tokenize.py script
+    download_dataset "fineweb-edu" "${DATA_DIR}/fineweb" ${FINEWEB_SHARDS} "false" || FAILED_DOWNLOADS+=("fineweb-edu")
+    echo ""
+fi
+
 # Summary
 echo ""
 print_info "====================================="
@@ -250,6 +270,7 @@ if [ ${#FAILED_DOWNLOADS[@]} -eq 0 ]; then
     [ "$DOWNLOAD_OPENHERMES" = true ] && echo "  - OpenHermes: ${DATA_DIR}/openhermes_train/ and ${DATA_DIR}/openhermes_val/"
     [ "$DOWNLOAD_TULU_V3" = true ] && echo "  - Tulu-v3: ${DATA_DIR}/tulu-v3_train/ and ${DATA_DIR}/tulu-v3_val/"
     [ "$DOWNLOAD_SLIMPJAMA" = true ] && echo "  - SlimPajama-6B: ${DATA_DIR}/slimpajama_train/ and ${DATA_DIR}/slimpajama_val/"
+    [ "$DOWNLOAD_FINEWEB" = true ] && echo "  - FineWeb EDU: ${DATA_DIR}/fineweb_train/ and ${DATA_DIR}/fineweb_val/"
     echo ""
     print_info "Next steps:"
     echo "  1. Update train_config.json to use these datasets"

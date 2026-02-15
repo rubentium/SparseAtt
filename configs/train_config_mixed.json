@@ -10,16 +10,23 @@
       {
         "path": "data/tulu-v3_train",
         "val_path": "data/tulu-v3_val",
-        "weight": 0.5,
+        "weight": 1.0,
         "type": "chat",
         "name": "tulu-v3"
       },
       {
         "path": "data/tulu_train",
         "val_path": "data/tulu_val",
-        "weight": 0.5,
+        "weight": 1.0,
         "type": "chat",
         "name": "tulu"
+      },
+      {
+        "path": "data/fineweb_train",
+        "val_path": "data/fineweb_val",
+        "weight": 1.0,
+        "type": "chat",
+        "name": "fineweb"
       }
     ],
     "max_seq_length": 512,
@@ -31,14 +38,14 @@
     "per_device_batch_size": 8,
     "gradient_accumulation_steps": 8,
     "max_steps": 50000,
-    "learning_rate": 1e-3,
+    "learning_rate": 5e-4,
     "weight_decay": 0.01,
     "warmup_steps": 100,
     "lr_scheduler": "cosine",
     "max_grad_norm": 1.0,
-    "save_steps": null,
-    "eval_steps": 500,
-    "eval_batches": 100,
+    "save_steps": 500,
+    "eval_steps": 125,
+    "eval_batches": 50,
     "logging_steps": 10,
     "seed": 42,
     "verbose": false,
@@ -49,18 +56,18 @@
     "mixed_precision": "bf16"
   },
   "wandb": {
-    "enabled": false,
+    "enabled": true,
     "project": "qwen3-mixed-training",
-    "name": "tulu-openhermes-mixed",
+    "name": "tulu-fineweb-mixed",
     "tags": ["multi-dataset", "instruction-tuning", "chat"]
   },
   "flash_attention": true,
   "gradient_filter": {
-    "enabled": false,
+    "enabled": true,
     "window_size": 100,
     "n_upper": 3.0,
     "n_lower": 3.0,
-    "warmup_steps": 50,
+    "warmup_steps": 50001,
     "min_window_size": 10,
     "sync_distributed": true,
     "log_every_n_steps": 10
