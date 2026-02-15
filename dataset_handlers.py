@@ -118,7 +118,7 @@ class PreTokenizedDataset(Dataset):
                         self._split_batch,
                         batched=True,
                         batch_size=1000,       # How many rows to send to one CPU core at once
-                        num_proc=24,            # Number of CPU workers
+                        num_proc=len(os.sched_getaffinity(0)),   # Number of available CPU workers
                         remove_columns=raw_data.column_names  # Essential: removes old long rows
                     )
             # Set format to return tensors after splitting

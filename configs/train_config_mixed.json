@@ -25,7 +25,7 @@
         "path": "data/fineweb_train",
         "val_path": "data/fineweb_val",
         "weight": 1.0,
-        "type": "chat",
+        "type": "pretokenized",
         "name": "fineweb"
       }
     ],

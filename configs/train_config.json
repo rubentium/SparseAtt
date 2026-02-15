@@ -18,14 +18,14 @@
             "path":"data/tulu-v3_train",
             "val_path": "data/tulu-v3_val",
             "weight": 0.5,
-            "type": "text",
+            "type": "chat",
             "name": "tulu-v3-text"
         },
         {
             "path":"data/fineweb_train",
             "val_path": "data/fineweb_val",
             "weight": 0.1,
-            "type": "text",
+            "type": "pretokenized",
             "name": "fineweb"
         }
         ],
