@@ -8,7 +8,7 @@ Identifies and masks outlier tokens based on Z-score thresholding.
 import math
 from collections import deque
 from dataclasses import dataclass
-from typing import Dict, List, Tuple
+from typing import Dict, List, Tuple, Optional
 
 import torch
 import torch.nn.functional as F
@@ -103,6 +103,9 @@ class TokenGradientManager:
         self,
         grad_norms: torch.Tensor,
         attention_mask: torch.Tensor,
+        n_upper: float,
+        n_lower: float,
+        immunity_mask: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
         """
         Compute binary mask for token filtering based on Z-scores.
@@ -114,7 +117,9 @@ class TokenGradientManager:
         Args:
             grad_norms: Token gradient norms [batch, seq_len]
             attention_mask: Original attention mask [batch, seq_len]
-        
+            n_upper: Upper Z-score threshold
+            n_lower: Lower Z-score threshold
+            immunity_mask: Optional mask for immune tokens [batch, seq_len] (True = immune from masking)
         Returns:
             filter_mask: Binary mask (1 = MASKED/outlier, 0 = keep) [batch, seq_len]
         """
@@ -148,11 +153,15 @@ class TokenGradientManager:
         z_scores = (grad_norms - self.mean) / std_dev
         
         # Apply thresholds: mask if |z| > threshold
-        upper_outliers = z_scores > self.config.n_upper
-        lower_outliers = z_scores < -self.config.n_lower
+        upper_outliers = z_scores > n_upper
+        lower_outliers = z_scores < -n_lower
         
         # Combine masks: outlier OR padding
         filter_mask = (upper_outliers | lower_outliers) & attention_mask.bool()
+        
+        # Apply immunity mask: immune tokens are never masked
+        if immunity_mask is not None:
+            filter_mask = filter_mask & ~immunity_mask.bool()
 
         # Compute the minibatch mean from ALL valid tokens (before filtering)
         valid_norms = grad_norms[attention_mask.bool()]
@@ -169,8 +178,8 @@ class TokenGradientManager:
         self.metrics["tokens_masked_ratio"] = masked_tokens / max(total_valid_tokens, 1)
         self.metrics["mean_grad_norm"] = self.mean
         self.metrics["std_grad_norm"] = std_dev
-        self.metrics["upper_threshold"] = self.mean + self.config.n_upper * std_dev
-        self.metrics["lower_threshold"] = self.mean - self.config.n_lower * std_dev
+        self.metrics["upper_threshold"] = self.mean + n_upper* std_dev
+        self.metrics["lower_threshold"] = self.mean - n_lower * std_dev
         
         return filter_mask
     
@@ -451,3 +460,47 @@ class TokenGradientManager:
             "upper_threshold": 0.0,
             "lower_threshold": 0.0,
         }
+
+
+class ThresholdScheduler:
+    """
+    Scheduler for dynamic adjustment of Z-score thresholds during training.
+    
+    This can be used to gradually tighten or relax filtering criteria based on
+    training progress, allowing for more aggressive filtering as the model learns.
+    """
+    
+    def __init__(
+        self,
+        total_training_steps: int,
+        warmup_steps: int = 0,
+        start_coefficient: float = 5.0,
+        end_coefficient: float = 1.0
+    ):
+        """
+        Initialize the Threshold Scheduler.
+        Args:
+            total_training_steps: Total number of training steps (for scheduling)
+            start_coefficient: Initial coefficient value at the start of training
+            end_coefficient: Final coefficient value at the end of training
+            warmup_steps: Number of warmup steps before applying the schedule
+        """
+        self.start_coefficient = start_coefficient
+        self.total_scheduler_steps = total_training_steps
+        self.warmup_steps = warmup_steps
+        self.end_coefficient = end_coefficient
+    
+    def cosine_schedule(self, current_step: int) -> float:
+        """
+        Compute cosine schedule coefficient for current step.
+        Coefficient transitions smoothly from start_coefficient to end_coefficient over total_scheduler_steps.
+        Args:
+            current_step: Current global training step
+        Returns:
+            Cosine schedule coefficient for current step
+        """
+        if current_step < self.warmup_steps:
+            return self.start_coefficient
+        progress = min((current_step - self.warmup_steps) / (self.total_scheduler_steps - self.warmup_steps), 1.0)
+        cosine_coeff = 0.5 * (1 + math.cos(math.pi * progress))
+        return cosine_coeff * (self.start_coefficient - self.end_coefficient) + self.end_coefficient

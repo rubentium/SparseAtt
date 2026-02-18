@@ -14,9 +14,13 @@ class TextDataset(Dataset):
         data_path: str,
         tokenizer,
         max_seq_length: int = 512,
+        dataset_idx: int = -1,
+        immune_to_masking: bool = False,
     ):
         self.tokenizer = tokenizer
         self.max_seq_length = max_seq_length
+        self.dataset_idx = dataset_idx
+        self.immune_to_masking = immune_to_masking
         self.examples = []
         
         # Load data
@@ -70,13 +74,15 @@ class TextDataset(Dataset):
             "input_ids": input_ids,
             "attention_mask": attention_mask,
             "labels": labels,
+            "dataset_idx": self.dataset_idx,
+            "immune_to_masking": self.immune_to_masking,
         }
 
 
 class PreTokenizedDataset(Dataset):
     """Dataset for pre-tokenized data (no tokenization at runtime)."""
     
-    def __init__(self, data_path: str, max_seq_length: int = 2048, split_long_sequences: bool = True):
+    def __init__(self, data_path: str, max_seq_length: int = 2048, split_long_sequences: bool = True, dataset_idx: int = -1, immune_to_masking: bool = False):
         """
         Load pre-tokenized data.
         
@@ -85,10 +91,14 @@ class PreTokenizedDataset(Dataset):
                       path to HuggingFace dataset directory with tokenized data
             max_seq_length: Maximum sequence length for each chunk
             split_long_sequences: If True, split sequences longer than max_seq_length into chunks
+            dataset_idx: Index of this dataset in mixed dataset configuration
+            immune_to_masking: If True, tokens from this dataset are immune to gradient masking
         """
         self.data_path = data_path
         self.max_seq_length = max_seq_length
         self.split_long_sequences = split_long_sequences
+        self.dataset_idx = dataset_idx
+        self.immune_to_masking = immune_to_masking
         
         # Check if it's a .pt file or directory
         if os.path.isfile(data_path) and data_path.endswith(".pt"):
@@ -184,6 +194,8 @@ class PreTokenizedDataset(Dataset):
                 "input_ids": example["input_ids"],
                 "attention_mask": example["attention_mask"],
                 "labels": example["labels"],
+                "dataset_idx": self.dataset_idx,
+                "immune_to_masking": self.immune_to_masking,
             }
         else:
             # Original behavior: truncate
@@ -205,16 +217,21 @@ class PreTokenizedDataset(Dataset):
                     "input_ids": input_ids,
                     "attention_mask": attention_mask,
                     "labels": labels,
+                    "dataset_idx": self.dataset_idx,
+                    "immune_to_masking": self.immune_to_masking,
                 }
             else:
                 # Data is already in tensor format
-                return self.data[idx][:self.max_seq_length]
+                item = self.data[idx][:self.max_seq_length]
+                item["dataset_idx"] = self.dataset_idx
+                item["immune_to_masking"] = self.immune_to_masking
+                return item
 
 
 class ConversationalDataset(PreTokenizedDataset):
     """Dataset for pre-tokenized conversational/chat data with metadata."""
     
-    def __init__(self, data_path: str, max_seq_length: int = 2048, dataset_name: str = "unknown", split_long_sequences: bool = True):
+    def __init__(self, data_path: str, max_seq_length: int = 2048, dataset_name: str = "unknown", split_long_sequences: bool = True, dataset_idx: int = -1, immune_to_masking: bool = False):
         """
         Load pre-tokenized conversational data.
         
@@ -223,8 +240,10 @@ class ConversationalDataset(PreTokenizedDataset):
             max_seq_length: Maximum sequence length
             dataset_name: Name of the source dataset (for tracking)
             split_long_sequences: If True, split sequences longer than max_seq_length into chunks
+            dataset_idx: Index of this dataset in mixed dataset configuration
+            immune_to_masking: If True, tokens from this dataset are immune to gradient masking
         """
-        super().__init__(data_path, max_seq_length, split_long_sequences)
+        super().__init__(data_path, max_seq_length, split_long_sequences, dataset_idx, immune_to_masking)
         self.dataset_name = dataset_name
         self.is_chat = True
         

@@ -33,7 +33,7 @@ from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.optim.lr_scheduler import LambdaLR
 from config import Qwen3Config
 from model import Qwen3ForCausalLM, load_tokenizer
-from token_gradient_manager import TokenGradientManager, GradientFilterConfig
+from token_gradient_manager import TokenGradientManager, GradientFilterConfig, ThresholdScheduler
 from dataset_handlers import TextDataset, PreTokenizedDataset, ConversationalDataset, MixedDataset
 
 import torch._functorch.aot_autograd
@@ -85,6 +85,8 @@ class TrainConfig:
     # Training
     output_dir: str = "./checkpoints"
     resume_from_checkpoint: Optional[str] = None  # Path to checkpoint dir to resume from
+    resume_weights_only: bool = False  # If true, only load model weights (no optimizer, scheduler, step, or gradient filter)
+    resume_weights_and_filter_only: bool = False  # If true, only load model weights and gradient filter, reset optimizer/scheduler
     num_epochs: int = 1  # Only used if max_steps is None (not recommended with continuous loop)
     max_steps: Optional[int] = None  # Primary training limit - will loop through data until reached
     per_device_batch_size: int = 2
@@ -111,6 +113,7 @@ class TrainConfig:
     wandb_project: str = "qwen3-training"
     wandb_name: Optional[str] = None
     wandb_tags: Union[list, None] = None
+    wandb_continued: bool = False  # If true, will continue in same wandb run when resuming from checkpoint. Otherwise, starts new run.
     
     # Flash attention
     flash_attention: bool = True
@@ -124,6 +127,8 @@ class TrainConfig:
     gradient_filter_min_window_size: int = 10
     gradient_filter_sync_distributed: bool = True
     gradient_filter_log_every: int = 10
+    end_upper_threshold: float = 0.5
+    end_lower_threshold: float = 0.5
     
     @classmethod
     def from_json(cls, path: str) -> "TrainConfig":
@@ -153,6 +158,8 @@ class TrainConfig:
             t = data["training"]
             config.output_dir = t.get("output_dir", config.output_dir)
             config.resume_from_checkpoint = t.get("resume_from_checkpoint", config.resume_from_checkpoint)
+            config.resume_weights_only = t.get("resume_weights_only", config.resume_weights_only)
+            config.resume_weights_and_filter_only = t.get("resume_weights_and_filter_only", config.resume_weights_and_filter_only)
             config.num_epochs = t.get("num_epochs", config.num_epochs)
             config.max_steps = t.get("max_steps", config.max_steps)
             config.per_device_batch_size = t.get("per_device_batch_size", config.per_device_batch_size)
@@ -178,6 +185,7 @@ class TrainConfig:
             config.wandb_project = data["wandb"].get("project", config.wandb_project)
             config.wandb_name = data["wandb"].get("name", config.wandb_name)
             config.wandb_tags = data["wandb"].get("tags", config.wandb_tags)
+            config.wandb_continued = data["wandb"].get("continued", config.wandb_continued)
         
         config.flash_attention = data.get("flash_attention", config.flash_attention)
         
@@ -191,6 +199,8 @@ class TrainConfig:
             config.gradient_filter_min_window_size = gf.get("min_window_size", config.gradient_filter_min_window_size)
             config.gradient_filter_sync_distributed = gf.get("sync_distributed", config.gradient_filter_sync_distributed)
             config.gradient_filter_log_every = gf.get("log_every_n_steps", config.gradient_filter_log_every)
+            config.end_upper_threshold = gf.get("end_upper_threshold", config.end_upper_threshold)
+            config.end_lower_threshold = gf.get("end_lower_threshold", config.end_lower_threshold)
         
         return config
 
@@ -287,10 +297,32 @@ def evaluate(model, eval_loader, device, config: TrainConfig, rank: int):
     return avg_loss, perplexity
 
 
-def load_checkpoint(checkpoint_path: str, model, optimizer, scheduler, device, rank: int, grad_manager: Optional[TokenGradientManager] = None):
-    """Load model checkpoint and training state."""
+def load_checkpoint(checkpoint_path: str, model, optimizer, scheduler, device, rank: int, grad_manager: Optional[TokenGradientManager] = None, weights_only: bool = False, weights_and_filter_only: bool = False):
+    """Load model checkpoint and training state.
+    
+    Args:
+        checkpoint_path: Path to checkpoint directory
+        model: Model to load weights into
+        optimizer: Optimizer to load state into (skipped if weights_only or weights_and_filter_only=True)
+        scheduler: Scheduler to load state into (skipped if weights_only or weights_and_filter_only=True)
+        device: Device to load tensors to
+        rank: Process rank
+        grad_manager: Gradient manager to load state into (skipped if weights_only=True, loaded if weights_and_filter_only=True)
+        weights_only: If True, only load model weights (no optimizer, scheduler, step, or gradient filter)
+        weights_and_filter_only: If True, only load model weights and gradient filter,
+                                skip optimizer/scheduler/step (starts from step 0)
+    
+    Returns:
+        step: Global step from checkpoint (0 if weights_only or weights_and_filter_only=True)
+        wandb_run_id: WandB run ID from checkpoint (None if weights_only or weights_and_filter_only=True)
+    """
     if is_main_process(rank):
-        print(f"Loading checkpoint from {checkpoint_path}...")
+        if weights_only:
+            print(f"Loading weights only from {checkpoint_path}...")
+        elif weights_and_filter_only:
+            print(f"Loading weights and gradient filter only from {checkpoint_path}...")
+        else:
+            print(f"Loading checkpoint from {checkpoint_path}...")
     
     checkpoint_dir = Path(checkpoint_path)
     
@@ -304,6 +336,24 @@ def load_checkpoint(checkpoint_path: str, model, optimizer, scheduler, device, r
         model.module.load_state_dict(model_state)
     else:
         model.load_state_dict(model_state)
+    
+    # Load gradient manager state if present (skip if weights_only, load if weights_and_filter_only)
+    if grad_manager is not None and not weights_only:
+        grad_manager_path = checkpoint_dir / "gradient_manager.pt"
+        if grad_manager_path.exists():
+            grad_manager_state = torch.load(grad_manager_path, map_location=device)
+            grad_manager.load_state_dict(grad_manager_state)
+            if is_main_process(rank):
+                print("Loaded gradient manager state")
+        elif is_main_process(rank):
+            print("Warning: Gradient manager state not found in checkpoint")
+    
+    # Skip optimizer/scheduler/step loading if only loading weights
+    if weights_only or weights_and_filter_only:
+        if is_main_process(rank):
+            mode = "weights only" if weights_only else "weights and gradient filter"
+            print(f"Starting training from step 0 with fresh optimizer/scheduler ({mode} loaded)")
+        return 0, None
     
     # Load training state (optimizer, scheduler, step)
     training_state_path = checkpoint_dir / "training_state.pt"
@@ -319,15 +369,6 @@ def load_checkpoint(checkpoint_path: str, model, optimizer, scheduler, device, r
     wandb_run_id = training_state.get("wandb_run_id", None)
     if wandb_run_id and is_main_process(rank):
         print(f"Found wandb run ID: {wandb_run_id}")
-    
-    # Load gradient manager state if present
-    if grad_manager is not None:
-        grad_manager_path = checkpoint_dir / "gradient_manager.pt"
-        if grad_manager_path.exists():
-            grad_manager_state = torch.load(grad_manager_path, map_location=device)
-            grad_manager.load_state_dict(grad_manager_state)
-            if is_main_process(rank):
-                print("Loaded gradient manager state")
     
     if is_main_process(rank):
         print(f"Resumed from checkpoint at step {step}")
@@ -359,7 +400,6 @@ def save_checkpoint(model, optimizer, scheduler, step, config: TrainConfig, rank
     # Save wandb run ID if wandb is enabled (for resuming)
     if config.wandb_enabled:
         try:
-            import wandb
             if wandb.run is not None:
                 training_state["wandb_run_id"] = wandb.run.id
                 if is_main_process(rank):
@@ -394,11 +434,6 @@ def train(config: TrainConfig):
     # Also load wandb run ID if resuming from checkpoint
     wandb_run_id = None
     if config.resume_from_checkpoint:
-        # When resuming, use the same output directory as the checkpoint
-        config.output_dir = str(Path(config.resume_from_checkpoint).parent)
-        if is_main_process(rank):
-            print(f"Resuming: Using existing output directory {config.output_dir}")
-        
         # Load wandb run ID from checkpoint (if available)
         training_state_path = Path(config.resume_from_checkpoint) / "training_state.pt"
         if training_state_path.exists():
@@ -410,6 +445,23 @@ def train(config: TrainConfig):
             except Exception as e:
                 if is_main_process(rank):
                     print(f"Warning: Could not load wandb run ID from checkpoint: {e}")
+        
+        # Decide on output directory based on wandb_continued flag
+        # Note: weights_only or weights_and_filter_only always starts a new run
+        if config.wandb_continued and not config.resume_weights_only and not config.resume_weights_and_filter_only:
+            # Continue in same run: use same output directory
+            config.output_dir = str(Path(config.resume_from_checkpoint).parent)
+            if is_main_process(rank):
+                print(f"Resuming: Using existing output directory {config.output_dir}")
+        else:
+            # Start new run: create new output directory
+            run_id = datetime.now().strftime("%Y%m%d_%H%M%S")
+            config.output_dir = os.path.join(config.output_dir, f"run_{run_id}")
+            wandb_run_id = None  # Don't resume old wandb run
+            if is_main_process(rank) and config.save_steps is not None:
+                print(f"New W&B run (from checkpoint): Checkpoints will be saved to {config.output_dir}")
+                Path(config.output_dir).mkdir(parents=True, exist_ok=True)
+
     else:
         # Create new run with unique ID
         run_id = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -420,7 +472,7 @@ def train(config: TrainConfig):
     
     # Initialize wandb
     if config.wandb_enabled and is_main_process(rank):
-        if wandb_run_id:
+        if wandb_run_id and config.wandb_continued:
             # Resume existing wandb run
             wandb.init(
                 id=wandb_run_id,
@@ -539,6 +591,25 @@ def train(config: TrainConfig):
     if world_size > 1:
         model = DDP(model, device_ids=[local_rank], output_device=local_rank)
     
+    # Custom collate function to handle immunity masks
+    def collate_with_immunity(batch):
+        """Custom collate function that preserves immunity metadata."""
+        # Stack standard fields
+        input_ids = torch.stack([item["input_ids"] for item in batch])
+        attention_mask = torch.stack([item["attention_mask"] for item in batch])
+        labels = torch.stack([item["labels"] for item in batch])
+        
+        # Extract immunity flags (default to False if not present)
+        immunity_flags = [item.get("immune_to_masking", False) for item in batch]
+        immunity_mask = torch.tensor(immunity_flags, dtype=torch.bool)
+        
+        return {
+            "input_ids": input_ids,
+            "attention_mask": attention_mask,
+            "labels": labels,
+            "immunity_mask": immunity_mask,
+        }
+    
     # Create dataset and dataloader
     if is_main_process(rank):
         print(f"\n{'='*80}")
@@ -547,7 +618,7 @@ def train(config: TrainConfig):
         print(f"Mode: {config.dataset_mixing_mode}")
     
     # Helper function to load a single dataset with type detection
-    def load_single_dataset(data_path: str, dataset_name: str = "unknown", dataset_type: str = "auto"):
+    def load_single_dataset(data_path: str, dataset_name: str = "unknown", dataset_type: str = "auto", dataset_idx: int = -1, immune_to_masking: bool = False):
         """Load a single dataset with automatic type detection."""
         # Check if data is pre-tokenized
         is_pretokenized = False
@@ -595,16 +666,26 @@ def train(config: TrainConfig):
                     data_path, 
                     max_seq_length=config.max_seq_length, 
                     dataset_name=dataset_name,
-                    split_long_sequences=config.split_long_sequences
+                    split_long_sequences=config.split_long_sequences,
+                    dataset_idx=dataset_idx,
+                    immune_to_masking=immune_to_masking,
                 )
             else:
                 return PreTokenizedDataset(
                     data_path, 
                     max_seq_length=config.max_seq_length,
-                    split_long_sequences=config.split_long_sequences
+                    split_long_sequences=config.split_long_sequences,
+                    dataset_idx=dataset_idx,
+                    immune_to_masking=immune_to_masking,
                 )
         else:
-            return TextDataset(data_path, tokenizer, max_seq_length=config.max_seq_length)
+            return TextDataset(
+                data_path, 
+                tokenizer, 
+                max_seq_length=config.max_seq_length,
+                dataset_idx=dataset_idx,
+                immune_to_masking=immune_to_masking,
+            )
     
     # Load datasets based on mode
     if config.dataset_mixing_mode == "mixed" and config.datasets:
@@ -615,17 +696,19 @@ def train(config: TrainConfig):
         train_datasets_with_weights = []
         val_datasets_with_weights = []
         
-        for ds_config in config.datasets:
+        for idx, ds_config in enumerate(config.datasets):
             ds_path = ds_config["path"]
             ds_weight = ds_config.get("weight", 1.0)
             ds_type = ds_config.get("type", "auto")
             ds_name = ds_config.get("name", os.path.basename(ds_path))
+            ds_immune = ds_config.get("immune_to_masking", False)
             
             if is_main_process(rank):
-                print(f"  - {ds_name}: {ds_path} (weight={ds_weight}, type={ds_type})")
+                immune_str = " [IMMUNE]" if ds_immune else ""
+                print(f"  - {ds_name}: {ds_path} (weight={ds_weight}, type={ds_type}){immune_str}")
             
             # Load train dataset
-            train_ds = load_single_dataset(ds_path, ds_name, ds_type)
+            train_ds = load_single_dataset(ds_path, ds_name, ds_type, dataset_idx=idx, immune_to_masking=ds_immune)
             train_datasets_with_weights.append((train_ds, ds_weight))
             
             # Load validation dataset (assume _val suffix or separate path)
@@ -643,7 +726,7 @@ def train(config: TrainConfig):
                     val_path = ds_path.rstrip("/") + "_val"
             
             if os.path.exists(val_path) or os.path.exists(os.path.join(val_path, "tokenized")):
-                val_ds = load_single_dataset(val_path, ds_name, ds_type)
+                val_ds = load_single_dataset(val_path, ds_name, ds_type, dataset_idx=idx, immune_to_masking=ds_immune)
                 val_datasets_with_weights.append((val_ds, ds_weight))
             else:
                 if is_main_process(rank):
@@ -669,16 +752,18 @@ def train(config: TrainConfig):
                 print(f"\nLoading {len(config.val_datasets)} validation datasets (independent):")
             
             val_datasets_with_weights = []
-            for val_config in config.val_datasets:
+            for val_idx, val_config in enumerate(config.val_datasets):
                 val_path = val_config["path"]
                 val_weight = val_config.get("weight", 1.0)
                 val_type = val_config.get("type", "auto")
                 val_name = val_config.get("name", os.path.basename(val_path))
+                val_immune = val_config.get("immune_to_masking", False)
                 
                 if is_main_process(rank):
-                    print(f"  - {val_name}: {val_path} (weight={val_weight}, type={val_type})")
+                    immune_str = " [IMMUNE]" if val_immune else ""
+                    print(f"  - {val_name}: {val_path} (weight={val_weight}, type={val_type}){immune_str}")
                 
-                val_ds = load_single_dataset(val_path, val_name, val_type)
+                val_ds = load_single_dataset(val_path, val_name, val_type, dataset_idx=val_idx, immune_to_masking=val_immune)
                 val_datasets_with_weights.append((val_ds, val_weight))
             
             val_dataset = MixedDataset(val_datasets_with_weights)
@@ -697,7 +782,7 @@ def train(config: TrainConfig):
         if is_main_process(rank):
             print(f"\nLoading single dataset from {config.train_path}...")
         
-        full_dataset = load_single_dataset(config.train_path, "single_dataset", "auto")
+        full_dataset = load_single_dataset(config.train_path, "single_dataset", "auto", dataset_idx=0, immune_to_masking=False)
         
         # Do 80/20 train/val split
         train_size = int(0.8 * len(full_dataset))
@@ -731,6 +816,7 @@ def train(config: TrainConfig):
         drop_last=True,
         persistent_workers=True if config.num_workers > 0 else False,
         prefetch_factor=2 if config.num_workers > 0 else None,
+        collate_fn=collate_with_immunity,
     )
     
     # Create validation dataloader
@@ -749,6 +835,7 @@ def train(config: TrainConfig):
         drop_last=False,
         persistent_workers=True if config.num_workers > 0 else False,
         prefetch_factor=2 if config.num_workers > 0 else None,
+        collate_fn=collate_with_immunity,
     )
     
     # Calculate training steps
@@ -793,6 +880,21 @@ def train(config: TrainConfig):
             rank=rank,
             world_size=world_size,
         )
+        
+        threshold_upper_scheduler = ThresholdScheduler(
+            total_training_steps=num_training_steps,
+            start_coefficient=config.gradient_filter_n_upper,
+            end_coefficient=config.end_upper_threshold,
+            warmup_steps=config.gradient_filter_warmup_steps,
+        )
+        
+        threshold_lower_scheduler = ThresholdScheduler(
+            total_training_steps=num_training_steps,
+            start_coefficient=config.gradient_filter_n_lower,
+            end_coefficient=config.end_lower_threshold,
+            warmup_steps=config.gradient_filter_warmup_steps,
+        )
+
     else:
         # Create a dummy gradient manager that does no filtering for consistent logging
         baseline_filter_config = GradientFilterConfig(enabled=False)
@@ -813,10 +915,17 @@ def train(config: TrainConfig):
             scheduler,
             device,
             rank,
-            grad_manager
+            grad_manager,
+            weights_only=config.resume_weights_only,
+            weights_and_filter_only=config.resume_weights_and_filter_only
         )
         if is_main_process(rank):
-            print(f"Resuming training from step {global_step}")
+            if config.resume_weights_only:
+                print(f"Loaded weights only. Starting fresh training from step 0")
+            elif config.resume_weights_and_filter_only:
+                print(f"Loaded weights and gradient filter. Starting fresh training from step 0")
+            else:
+                print(f"Resuming training from step {global_step}")
     
     # Mixed precision
     scaler = torch.amp.GradScaler("cuda") if config.mixed_precision == "fp16" else None
@@ -842,6 +951,15 @@ def train(config: TrainConfig):
             input_ids = batch["input_ids"].to(device, non_blocking=True)
             attention_mask = batch["attention_mask"].to(device, non_blocking=True)
             labels = batch["labels"].to(device, non_blocking=True)
+            
+            # Extract and expand immunity mask (batch-level to token-level)
+            immunity_mask_batch = batch.get("immunity_mask", None)
+            if immunity_mask_batch is not None:
+                immunity_mask_batch = immunity_mask_batch.to(device, non_blocking=True)
+                # Expand from [batch] to [batch, seq_len]
+                immunity_mask_tokens = immunity_mask_batch.unsqueeze(1).expand_as(attention_mask)
+            else:
+                immunity_mask_tokens = None
             
             # Get model reference (handle DDP)
             base_model = model.module if hasattr(model, "module") else model
@@ -891,8 +1009,12 @@ def train(config: TrainConfig):
                 # Compute token-level gradient norms
                 grad_norms = torch.norm(embedding_grads, dim=-1)  # [batch, seq]
                 
-                # Compute filter mask based on Z-score thresholds
-                filter_mask = grad_manager.compute_mask(grad_norms, attention_mask)
+                # compute the current thresholds from the schedulers
+                n_upper = threshold_upper_scheduler.cosine_schedule(global_step)
+                n_lower = threshold_lower_scheduler.cosine_schedule(global_step)
+                
+                # Compute filter mask based on Z-score thresholds (respecting immunity)
+                filter_mask = grad_manager.compute_mask(grad_norms, attention_mask, n_upper, n_lower, immunity_mask=immunity_mask_tokens)
                 
                 # Forward pass again to get fresh computation graph
                 with torch.amp.autocast("cuda", dtype=autocast_dtype):
