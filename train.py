@@ -13,16 +13,18 @@ Usage:
 """
 
 import argparse
+import copy
 import json
 import os
 import math
 import sys
 import time
 import wandb
+import numpy as np
 from pathlib import Path
 from datetime import datetime
-from typing import Optional, Union
-from dataclasses import dataclass
+from typing import List, Optional, Union
+from dataclasses import dataclass, asdict
 from datasets import load_from_disk
 
 import torch
@@ -34,12 +36,6 @@ from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.optim.lr_scheduler import LambdaLR
 from config import Qwen3Config
 from model import Qwen3ForCausalLM, load_tokenizer
-
-try: 
-    from flash_attn import flash_attn_func
-except ImportError:
-    flash_attn_func = None
-    print("flash_attn not available. Flash attention will be disabled.")
 
 try:
     from torchinfo import summary
@@ -79,7 +75,7 @@ class TrainConfig:
     save_steps: int = 500
     eval_steps: int = 500
     eval_batches: int = 100
-    logging_steps: int = 10
+    logging_steps: int = 50
     seed: int = 42
     verbose: bool = False
     checkpoint_activations: bool = False
@@ -94,8 +90,13 @@ class TrainConfig:
     wandb_name: Optional[str] = None
     wandb_tags: Union[list, None] = None
     
-    # Flash attention
-    flash_attention: bool = True
+    # Attention mode
+    attention_type: str = "dense"
+    sparse_block_size: int = 128
+    sparse_num_random_blocks: int = 1
+    sparse_mask_pool_size: int = 1000
+    sparse_val_dense_compare: bool = False
+    sparse_layer_indices: Optional[List[int]] = None
     
     @classmethod
     def from_json(cls, path: str) -> "TrainConfig":
@@ -146,7 +147,28 @@ class TrainConfig:
             config.wandb_name = data["wandb"].get("name", config.wandb_name)
             config.wandb_tags = data["wandb"].get("tags", config.wandb_tags)
         
-        config.flash_attention = data.get("flash_attention", config.flash_attention)
+        attention_cfg = data.get("attention", {})
+        config.attention_type = attention_cfg.get("type", data.get("attention_type", config.attention_type))
+        config.sparse_block_size = attention_cfg.get("sparse_block_size", data.get("sparse_block_size", config.sparse_block_size))
+        config.sparse_num_random_blocks = attention_cfg.get(
+            "sparse_num_random_blocks",
+            data.get("sparse_num_random_blocks", config.sparse_num_random_blocks),
+        )
+        config.sparse_mask_pool_size = attention_cfg.get(
+            "sparse_mask_pool_size",
+            data.get("sparse_mask_pool_size", config.sparse_mask_pool_size),
+        )
+        config.sparse_val_dense_compare = attention_cfg.get(
+            "sparse_val_dense_compare",
+            attention_cfg.get(
+                "sparse_validate_dense_compare",
+                data.get("sparse_val_dense_compare", config.sparse_val_dense_compare),
+            ),
+        )
+        config.sparse_layer_indices = attention_cfg.get(
+            "sparse_layer_indices",
+            data.get("sparse_layer_indices", config.sparse_layer_indices),
+        )
         
         return config
 
@@ -254,26 +276,46 @@ class PreTokenizedDataset(Dataset):
         else:
             raise ValueError(f"Invalid data path: {data_path}")
         
-        print(f"Loaded {len(self.data)} pre-tokenized examples")
-    
+        # Compute pack factor: how many stored sequences to concatenate per example.
+        # Uses ceil so any max_seq_length >= stored_len works, not just exact multiples.
+        self.pack_factor = 1
+        self.stored_seq_length = max_seq_length
+        if self.is_hf_dataset and len(self.data) > 0:
+            stored_len = len(self.data[0]["input_ids"])
+            if stored_len > 0 and stored_len < max_seq_length:
+                self.pack_factor = math.ceil(max_seq_length / stored_len)
+                self.stored_seq_length = stored_len
+
+        n_packed = len(self.data) // self.pack_factor
+        print(f"Loaded {len(self.data)} pre-tokenized examples "
+              f"(stored_len={self.stored_seq_length}, pack_factor={self.pack_factor}, "
+              f"packed_examples={n_packed})")
+
     def __len__(self):
-        return len(self.data)
-    
+        return len(self.data) // self.pack_factor
+
     def __getitem__(self, idx):
         if self.is_hf_dataset:
-            example = self.data[idx]
-            # Data is already in tensor format due to set_format()
-            input_ids = example["input_ids"][:self.max_seq_length]
-            attention_mask = example["attention_mask"][:self.max_seq_length]
-            
-            # Create labels from input_ids if not present
-            if "labels" in example:
-                labels = example["labels"][:self.max_seq_length]
+            if self.pack_factor > 1:
+                # Concatenate pack_factor consecutive stored sequences into one
+                start = idx * self.pack_factor
+                ids_list, mask_list = [], []
+                for i in range(self.pack_factor):
+                    ex = self.data[start + i]
+                    ids_list.append(ex["input_ids"])
+                    mask_list.append(ex["attention_mask"])
+                input_ids = torch.cat(ids_list, dim=0)[:self.max_seq_length]
+                attention_mask = torch.cat(mask_list, dim=0)[:self.max_seq_length]
             else:
-                labels = input_ids.clone()
-                # Mask padding tokens in labels
-                labels[attention_mask == 0] = -100
-            
+                example = self.data[idx]
+                # Data is already in tensor format due to set_format()
+                input_ids = example["input_ids"][:self.max_seq_length]
+                attention_mask = example["attention_mask"][:self.max_seq_length]
+
+            labels = input_ids.clone()
+            # Mask padding tokens in labels
+            labels[attention_mask == 0] = -100
+
             return {
                 "input_ids": input_ids,
                 "attention_mask": attention_mask,
@@ -328,7 +370,57 @@ def is_main_process(rank: int) -> bool:
     return rank == 0
 
 
-def evaluate(model, eval_loader, device, config: TrainConfig, rank: int):
+def _unwrap_model(model):
+    return model.module if hasattr(model, "module") else model
+
+
+def _unwrap_base_model(model):
+    unwrapped = _unwrap_model(model)
+    return unwrapped._orig_mod if hasattr(unwrapped, "_orig_mod") else unwrapped
+
+
+def _sample_sparse_indices(model, config: TrainConfig, mask_rng: Optional[np.random.RandomState]):
+    if config.attention_type != "sparse_stochastic":
+        return None
+    if mask_rng is None:
+        raise ValueError("mask_rng must be provided for sparse_stochastic attention")
+
+    base_model = _unwrap_base_model(model)
+    layers = base_model.model.layers
+    pool_size = int(base_model.config.sparse_mask_pool_size)
+    indices = mask_rng.randint(0, pool_size, size=len(layers))
+    # Pre-select BlockMask objects outside the compiled graph so Dynamo never
+    # sees list-indexing with a dynamic integer.  flex_attention's HOP
+    # registration guards only on BlockMask structural metadata (Q_LEN,
+    # KV_LEN, BLOCK_SIZE) — not on which random blocks are chosen — so
+    # different masks across steps cause zero recompilations.
+    return [
+        layer.self_attn._mask_pool[int(idx) % pool_size] if layer.is_sparse else None
+        for layer, idx in zip(layers, indices)
+    ]
+
+
+def _build_dense_eval_model(train_model, device: torch.device, dtype: torch.dtype):
+    train_base = _unwrap_base_model(train_model)
+    dense_cfg = copy.deepcopy(train_base.config)
+    dense_cfg.attention_type = "dense"
+    return Qwen3ForCausalLM(dense_cfg).to(device=device, dtype=dtype)
+
+
+def _sync_dense_eval_model_weights(train_model, dense_eval_model):
+    train_base = _unwrap_base_model(train_model)
+    dense_eval_model.load_state_dict(train_base.state_dict(), strict=False)
+
+
+def evaluate(
+    model,
+    eval_loader,
+    device,
+    config: TrainConfig,
+    rank: int,
+    mask_rng: Optional[np.random.RandomState] = None,
+    use_sparse_indices: bool = True,
+):
     """Evaluate model on validation set."""
     model.eval()
     total_loss = 0.0
@@ -348,12 +440,18 @@ def evaluate(model, eval_loader, device, config: TrainConfig, rank: int):
             input_ids = batch["input_ids"].to(device)
             attention_mask = batch["attention_mask"].to(device)
             labels = batch["labels"].to(device)
+            sparse_indices = (
+                _sample_sparse_indices(model, config, mask_rng)
+                if use_sparse_indices
+                else None
+            )
             
             with torch.amp.autocast("cuda", dtype=autocast_dtype):
                 outputs = model(
                     input_ids=input_ids,
                     attention_mask=attention_mask,
                     labels=labels,
+                    sparse_indices=sparse_indices,
                 )
                 loss = outputs["loss"]
             
@@ -374,6 +472,56 @@ def evaluate(model, eval_loader, device, config: TrainConfig, rank: int):
     
     model.train()
     return avg_loss, perplexity
+
+
+def run_validation_step(
+    model,
+    val_loader,
+    device,
+    config: TrainConfig,
+    rank: int,
+    mask_rng: Optional[np.random.RandomState],
+    global_step: int,
+    dense_eval_model=None,
+):
+    """Run sparse validation and optional dense compare validation, then log metrics."""
+    eval_loss, eval_perplexity = evaluate(model, val_loader, device, config, rank, mask_rng)
+    print(f"Validation at step {global_step}: Loss = {eval_loss:.4f}, Perplexity = {eval_perplexity:.2f}")
+
+    dense_eval_loss = None
+    dense_eval_perplexity = None
+    if dense_eval_model is not None:
+        _sync_dense_eval_model_weights(model, dense_eval_model)
+        dense_eval_loss, dense_eval_perplexity = evaluate(
+            dense_eval_model,
+            val_loader,
+            device,
+            config,
+            rank,
+            mask_rng=None,
+            use_sparse_indices=False,
+        )
+        print(
+            f"Dense validation compare at step {global_step}: "
+            f"Loss = {dense_eval_loss:.4f}, Perplexity = {dense_eval_perplexity:.2f}"
+        )
+
+    log_dict = {
+        "eval/loss": eval_loss,
+        "eval/perplexity": eval_perplexity,
+    }
+    if dense_eval_loss is not None:
+        log_dict.update(
+            {
+                "eval_dense_compare/loss": dense_eval_loss,
+                "eval_dense_compare/perplexity": dense_eval_perplexity,
+            }
+        )
+
+    if config.wandb_enabled:
+        wandb.log(log_dict, step=global_step)
+
+    return log_dict
 
 
 def load_checkpoint(checkpoint_path: str, model, optimizer, scheduler, device, rank: int):
@@ -447,6 +595,12 @@ def train(config: TrainConfig):
     
     # Set seed
     torch.manual_seed(config.seed + rank)
+    mask_rng = np.random.RandomState(config.seed + 1 + rank)
+
+    if config.attention_type not in {"dense", "sparse_stochastic"}:
+        raise ValueError(
+            f"Unsupported attention_type={config.attention_type}. Expected 'dense' or 'sparse_stochastic'."
+        )
     
     # Generate unique run ID and update output directory
     if config.resume_from_checkpoint:
@@ -461,15 +615,10 @@ def train(config: TrainConfig):
         if is_main_process(rank):
             print(f"New run: Checkpoints will be saved to {config.output_dir}")
             Path(config.output_dir).mkdir(parents=True, exist_ok=True)
-    
-    # Initialize wandb
-    if config.wandb_enabled and is_main_process(rank):
-        wandb.init(
-            project=config.wandb_project,
-            name=config.wandb_name,
-            tags=config.wandb_tags,
-            config=vars(config),
-        )
+
+    if is_main_process(rank):
+        print("Running config:")
+        print(json.dumps(asdict(config), indent=2, default=str))
     
     # Load tokenizer
     if is_main_process(rank):
@@ -482,6 +631,14 @@ def train(config: TrainConfig):
     
     # Load model
     dtype = torch.bfloat16 if config.model_dtype == "bfloat16" else torch.float16
+    attention_overrides = {
+        "attention_type": config.attention_type,
+        "sparse_block_size": int(config.sparse_block_size),
+        "sparse_num_random_blocks": int(config.sparse_num_random_blocks),
+        "sparse_mask_pool_size": int(config.sparse_mask_pool_size),
+        "sparse_max_seq_length": int(config.max_seq_length),
+        "sparse_layer_indices": config.sparse_layer_indices,
+    }
     
     # Determine model loading strategy
     if config.resume_from_checkpoint:
@@ -491,6 +648,9 @@ def train(config: TrainConfig):
         checkpoint_config_path = os.path.join(config.resume_from_checkpoint, "config.json")
         model_config = Qwen3Config.from_json(checkpoint_config_path)
         model_config.checkpoint_activations = config.checkpoint_activations
+        for key, value in attention_overrides.items():
+            if hasattr(model_config, key):
+                setattr(model_config, key, value)
         model = Qwen3ForCausalLM(model_config)
         model = model.to(device=device, dtype=dtype)
         
@@ -502,6 +662,9 @@ def train(config: TrainConfig):
         config_path = os.path.join(config.model_path, "config.json")
         model_config = Qwen3Config.from_json(config_path)
         model_config.checkpoint_activations = config.checkpoint_activations
+        for key, value in attention_overrides.items():
+            if hasattr(model_config, key):
+                setattr(model_config, key, value)
         model = Qwen3ForCausalLM(model_config)
         model = model.to(device=device, dtype=dtype)
     else:
@@ -511,13 +674,22 @@ def train(config: TrainConfig):
             config.model_path,
             device=device,
             dtype=dtype,
+            config_overrides=attention_overrides,
         )
         model.config.checkpoint_activations = config.checkpoint_activations
         model.model.checkpoint_activations = config.checkpoint_activations
+        
+    # Initialize wandb
+    if config.wandb_enabled and is_main_process(rank):
+        wandb.init(
+            project=config.wandb_project,
+            name=config.wandb_name,
+            tags=config.wandb_tags,
+            config=vars(config),
+        )
     
-    model = torch.compile(model)
-    
-    # Print model architecture
+    # Print model architecture BEFORE torch.compile so torchinfo hooks don't
+    # survive into the compiled region (which would cause recompile storms).
     if is_main_process(rank):
         print()
         print("\n" + "=" * 80)
@@ -533,6 +705,12 @@ def train(config: TrainConfig):
         print(f"  intermediate_size: {model.config.intermediate_size}")
         print(f"  max_position_embeddings: {model.config.max_position_embeddings}")
         print(f"  rope_theta: {model.config.rope_theta}")
+        print(f"  attention_type: {model.config.attention_type}")
+        if model.config.attention_type == "sparse_stochastic":
+            print(f"  sparse_block_size: {model.config.sparse_block_size}")
+            print(f"  sparse_num_random_blocks: {model.config.sparse_num_random_blocks}")
+            print(f"  sparse_mask_pool_size: {model.config.sparse_mask_pool_size}")
+            print(f"  sparse_max_seq_length: {model.config.sparse_max_seq_length}")
         
         # Count parameters
         total_params = sum(p.numel() for p in model.parameters())
@@ -561,10 +739,27 @@ def train(config: TrainConfig):
                 print(f"Could not generate detailed summary: {e}")
         
         print("=" * 80 + "\n")
+
+    if config.attention_type == "sparse_stochastic":
+        try:
+            import torch._inductor.config as inductor_config
+
+            backends = getattr(inductor_config, "max_autotune_gemm_backends", "")
+            if isinstance(backends, str):
+                backend_set = {token.strip() for token in backends.split(",") if token.strip()}
+                if "ATEN" not in backend_set:
+                    backend_set.add("ATEN")
+                    inductor_config.max_autotune_gemm_backends = ",".join(sorted(backend_set))
+        except Exception as exc:
+            if is_main_process(rank):
+                print(f"Warning: could not set sparse compile backend fallback: {exc}")
+
+    model = torch.compile(model)
     
-    # Enable flash attention if requested
-    if config.flash_attention:
-        _enable_flash_attention(model)
+    dense_eval_model = None
+    if is_main_process(rank) and config.attention_type == "sparse_stochastic" and config.sparse_val_dense_compare:
+        dense_eval_model = _build_dense_eval_model(model, device, dtype)
+        print("Sparse validation compare enabled: running both sparse and dense validation passes")
     
     # Wrap with DDP
     if world_size > 1:
@@ -654,14 +849,27 @@ def train(config: TrainConfig):
     )
     
     # Calculate training steps
-    num_update_steps_per_epoch = len(train_loader) // config.gradient_accumulation_steps
+    # len(train_loader) is per-rank micro-batches/epoch (DistributedSampler divides data;
+    # drop_last=True in the loader already floors to full batches).
+    micro_batches_per_epoch = len(train_loader)
+    num_update_steps_per_epoch = micro_batches_per_epoch // config.gradient_accumulation_steps
     num_training_steps = config.max_steps or (num_update_steps_per_epoch * config.num_epochs)
-    
+    effective_batch_size = config.per_device_batch_size * world_size * config.gradient_accumulation_steps
+    tokens_per_step = effective_batch_size * config.max_seq_length
+
     if is_main_process(rank):
-        print(f"Training examples: {len(train_dataset)}")
-        print(f"Validation examples: {len(val_dataset)}")
-        print(f"Steps per epoch: {num_update_steps_per_epoch}")
-        print(f"Total training steps: {num_training_steps}")
+        print(f"Training examples (packed, train split):  {len(train_dataset)}")
+        print(f"Validation examples (packed, val split):  {len(val_dataset)}")
+        print(f"Per-device batch size:                    {config.per_device_batch_size}")
+        print(f"World size (GPUs):                        {world_size}")
+        print(f"Gradient accumulation steps:              {config.gradient_accumulation_steps}")
+        print(f"Effective batch size (seqs/step):         {effective_batch_size}")
+        print(f"Sequence length:                          {config.max_seq_length}")
+        print(f"Tokens per optimizer step:                {tokens_per_step:,}")
+        print(f"Micro-batches per epoch (per rank):       {micro_batches_per_epoch}")
+        print(f"Optimizer steps per epoch:                {num_update_steps_per_epoch}")
+        print(f"Total optimizer steps:                    {num_training_steps}"
+              + (f"  (capped by max_steps; {num_training_steps/num_update_steps_per_epoch:.2f} epochs)" if config.max_steps else ""))
     
     # Create optimizer
     optimizer = torch.optim.AdamW(
@@ -698,7 +906,7 @@ def train(config: TrainConfig):
     total_loss = 0.0
     start_time = time.time()
     last_log_time = start_time
-    last_log_step = 0
+    last_log_step = global_step
     
     if is_main_process(rank):
         print("Starting training...")
@@ -712,6 +920,7 @@ def train(config: TrainConfig):
             input_ids = batch["input_ids"].to(device, non_blocking=True)
             attention_mask = batch["attention_mask"].to(device, non_blocking=True)
             labels = batch["labels"].to(device, non_blocking=True)
+            sparse_indices = _sample_sparse_indices(model, config, mask_rng)
             
             # Forward pass with autocast
             with torch.amp.autocast("cuda", dtype=autocast_dtype):
@@ -719,6 +928,7 @@ def train(config: TrainConfig):
                     input_ids=input_ids,
                     attention_mask=attention_mask,
                     labels=labels,
+                    sparse_indices=sparse_indices,
                 )
                 loss = outputs["loss"] / config.gradient_accumulation_steps
             
@@ -779,7 +989,7 @@ def train(config: TrainConfig):
                         wandb.log({
                             "train/loss": avg_loss,
                             "train/learning_rate": lr,
-                            "train/epoch": epoch,
+                            "train/epoch": global_step / num_update_steps_per_epoch,
                             "train/global_step": global_step,
                             "speed/steps_per_sec": steps_per_sec,
                             "speed/samples_per_sec": samples_per_sec,
@@ -790,14 +1000,16 @@ def train(config: TrainConfig):
                 
                 # Evaluation
                 if global_step % config.eval_steps == 0 and is_main_process(rank):
-                    eval_loss, eval_perplexity = evaluate(model, val_loader, device, config, rank)
-                    print(f"Validation at step {global_step}: Loss = {eval_loss:.4f}, Perplexity = {eval_perplexity:.2f}")
-                    
-                    if config.wandb_enabled:
-                        wandb.log({
-                            "eval/loss": eval_loss,
-                            "eval/perplexity": eval_perplexity,
-                        }, step=global_step)
+                    run_validation_step(
+                        model=model,
+                        val_loader=val_loader,
+                        device=device,
+                        config=config,
+                        rank=rank,
+                        mask_rng=mask_rng,
+                        global_step=global_step,
+                        dense_eval_model=dense_eval_model,
+                    )
                 
                 # Save checkpoint
                 if global_step % config.save_steps == 0:
@@ -824,23 +1036,12 @@ def train(config: TrainConfig):
         print("Training complete!")
 
 
-def _enable_flash_attention(model):
-    """Enable flash attention for the model."""
-
-    # Monkey-patch the attention forward
-    for layer in model.model.layers:
-        layer.self_attn._use_flash_attention = True
-        layer.self_attn._flash_attn_func = flash_attn_func
-    print("Flash attention enabled")
-
-
-
 def main():
     parser = argparse.ArgumentParser(description="Train Qwen3 model")
     parser.add_argument(
         "--config",
         type=str,
-        default="train_config.json",
+        default="/mloscratch/homes/navasard/sparse/SparseAtt/train_config.json",
         help="Path to training config JSON",
     )
     parser.add_argument(

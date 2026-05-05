@@ -2,8 +2,8 @@
 Qwen3 Model Configuration.
 """
 
-from dataclasses import dataclass
-from typing import Optional
+from dataclasses import dataclass, field
+from typing import List, Optional
 
 
 @dataclass
@@ -29,7 +29,23 @@ class Qwen3Config:
     bos_token_id: int = 151643
     eos_token_id: int = 151643
     checkpoint_activations: bool = False
-    
+    attention_type: str = "dense"
+    sparse_block_size: int = 128
+    sparse_num_random_blocks: int = 1
+    sparse_mask_pool_size: int = 1000
+    sparse_max_seq_length: int = 1024
+    # When set, only the listed layer indices use sparse attention; all others use dense.
+    # When None (default), attention_type applies to all layers uniformly.
+    sparse_layer_indices: Optional[List[int]] = None
+
+    def is_layer_sparse(self, layer_idx: int) -> bool:
+        """Return True if this layer should use sparse stochastic attention."""
+        if self.attention_type != "sparse_stochastic":
+            return False
+        if self.sparse_layer_indices is None:
+            return True  # all layers sparse (existing behaviour)
+        return layer_idx in self.sparse_layer_indices
+
     @classmethod
     def from_dict(cls, config_dict: dict) -> "Qwen3Config":
         return cls(**{k: v for k, v in config_dict.items() if k in cls.__dataclass_fields__})

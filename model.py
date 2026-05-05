@@ -14,9 +14,11 @@ from torch.utils.checkpoint import checkpoint
 try:
     from .config import Qwen3Config
     from .attention import Qwen3RMSNorm, Qwen3Attention
+    from .sparse_attention import Qwen3SparseStochasticAttention
 except ImportError:
     from config import Qwen3Config
     from attention import Qwen3RMSNorm, Qwen3Attention
+    from sparse_attention import Qwen3SparseStochasticAttention
 
 
 class Qwen3MLP(nn.Module):
@@ -44,8 +46,12 @@ class Qwen3DecoderLayer(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        
-        self.self_attn = Qwen3Attention(config, layer_idx)
+        self.is_sparse = config.is_layer_sparse(layer_idx)
+
+        if self.is_sparse:
+            self.self_attn = Qwen3SparseStochasticAttention(config, layer_idx)
+        else:
+            self.self_attn = Qwen3Attention(config, layer_idx)
         self.mlp = Qwen3MLP(config)
         self.input_layernorm = Qwen3RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.post_attention_layernorm = Qwen3RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
@@ -58,12 +64,13 @@ class Qwen3DecoderLayer(nn.Module):
         past_key_value: Optional[Tuple[torch.Tensor, torch.Tensor]] = None,
         use_cache: bool = False,
         output_attentions: bool = False,
+        block_mask=None,
     ) -> Tuple[torch.Tensor, Optional[torch.Tensor], Optional[Tuple[torch.Tensor, torch.Tensor]]]:
         # Self attention with residual
         residual = hidden_states
         hidden_states = self.input_layernorm(hidden_states)
         
-        hidden_states, attn_weights, present_key_value = self.self_attn(
+        attn_kwargs = dict(
             hidden_states=hidden_states,
             attention_mask=attention_mask,
             position_ids=position_ids,
@@ -71,6 +78,9 @@ class Qwen3DecoderLayer(nn.Module):
             use_cache=use_cache,
             output_attentions=output_attentions,
         )
+        if self.is_sparse:
+            attn_kwargs["block_mask"] = block_mask
+        hidden_states, attn_weights, present_key_value = self.self_attn(**attn_kwargs)
         hidden_states = residual + hidden_states
         
         # MLP with residual
@@ -107,6 +117,7 @@ class Qwen3Model(nn.Module):
         use_cache: bool = False,
         output_attentions: bool = False,
         output_hidden_states: bool = False,
+        sparse_indices=None,
     ) -> Tuple:
         batch_size, seq_len = input_ids.shape
         
@@ -123,9 +134,17 @@ class Qwen3Model(nn.Module):
         # Create causal mask
         if attention_mask is None:
             attention_mask = torch.ones(batch_size, seq_len, dtype=torch.bool, device=input_ids.device)
-        
-        causal_mask = self._prepare_causal_mask(
-            attention_mask, hidden_states, past_key_values
+
+        has_any_sparse = any(layer.is_sparse for layer in self.layers)
+        has_any_dense = any(not layer.is_sparse for layer in self.layers)
+        if has_any_sparse and (attention_mask == 0).any():
+            raise ValueError(
+                "Sparse attention currently supports packed fixed-length batches only"
+            )
+        causal_mask = (
+            self._prepare_causal_mask(attention_mask, hidden_states, past_key_values)
+            if has_any_dense
+            else None
         )
         
         # Initialize outputs
@@ -139,25 +158,29 @@ class Qwen3Model(nn.Module):
                 all_hidden_states += (hidden_states,)
             
             past_key_value = past_key_values[idx] if past_key_values is not None else None
+            block_mask = sparse_indices[idx] if sparse_indices is not None else None
+            layer_attn_mask = None if decoder_layer.is_sparse else causal_mask
             if self.checkpoint_activations:
                 hidden_states, attn_weights, present_key_value = checkpoint(
                     decoder_layer,
                     hidden_states,
-                    attention_mask=causal_mask,
+                    attention_mask=layer_attn_mask,
                     position_ids=position_ids,
                     past_key_value=past_key_value,
                     use_cache=use_cache,
                     output_attentions=output_attentions,
+                    block_mask=block_mask,
                     use_reentrant=False
                 )
             else:
                 hidden_states, attn_weights, present_key_value = decoder_layer(
                     hidden_states,
-                    attention_mask=causal_mask,
+                    attention_mask=layer_attn_mask,
                     position_ids=position_ids,
                     past_key_value=past_key_value,
                     use_cache=use_cache,
                     output_attentions=output_attentions,
+                    block_mask=block_mask,
                 )
             
             if use_cache:
@@ -200,7 +223,7 @@ class Qwen3Model(nn.Module):
         causal_mask = causal_mask.unsqueeze(0).unsqueeze(0)
         
         # Apply padding mask if needed
-        if attention_mask is not None and 0 in attention_mask:
+        if attention_mask is not None and (attention_mask == 0).any():
             expanded_mask = attention_mask[:, None, None, :].to(dtype=torch.float32)
             inverted_mask = (1.0 - expanded_mask) * torch.finfo(dtype).min
             causal_mask = causal_mask + inverted_mask.to(dtype=dtype)
@@ -244,6 +267,7 @@ class Qwen3ForCausalLM(nn.Module):
         use_cache: bool = False,
         output_attentions: bool = False,
         output_hidden_states: bool = False,
+        sparse_indices=None,
     ) -> dict:
         hidden_states, next_cache, all_hidden_states, all_attentions = self.model(
             input_ids=input_ids,
@@ -253,6 +277,7 @@ class Qwen3ForCausalLM(nn.Module):
             use_cache=use_cache,
             output_attentions=output_attentions,
             output_hidden_states=output_hidden_states,
+            sparse_indices=sparse_indices,
         )
         
         logits = self.lm_head(hidden_states)
@@ -288,6 +313,11 @@ class Qwen3ForCausalLM(nn.Module):
         pad_token_id: Optional[int] = None,
     ) -> torch.Tensor:
         """Simple generation method with sampling."""
+        if self.config.attention_type == "sparse_stochastic":
+            raise NotImplementedError(
+                "Sparse generation is intentionally out of scope in this iteration."
+            )
+
         if eos_token_id is None:
             eos_token_id = self.config.eos_token_id
         if pad_token_id is None:
@@ -348,6 +378,7 @@ class Qwen3ForCausalLM(nn.Module):
         model_path: str,
         device: Optional[torch.device] = None,
         dtype: torch.dtype = torch.bfloat16,
+        config_overrides: Optional[dict] = None,
     ) -> "Qwen3ForCausalLM":
         """Load a pretrained Qwen3 model from a local directory."""
         import os
@@ -357,6 +388,10 @@ class Qwen3ForCausalLM(nn.Module):
         
         config_path = os.path.join(model_path, "config.json")
         config = Qwen3Config.from_json(config_path)
+        if config_overrides:
+            for key, value in config_overrides.items():
+                if hasattr(config, key):
+                    setattr(config, key, value)
         
         model = cls(config)
         

@@ -4,7 +4,6 @@ Qwen3 Attention Module.
 This file is kept separate for easy modification during token pruning experiments.
 """
 
-import math
 from typing import Optional, Tuple
 
 import torch
@@ -125,10 +124,6 @@ class Qwen3Attention(nn.Module):
         self.q_norm = Qwen3RMSNorm(self.head_dim, eps=config.rms_norm_eps)
         self.k_norm = Qwen3RMSNorm(self.head_dim, eps=config.rms_norm_eps)
         
-        # Flash attention support
-        self._use_flash_attention = False
-        self._flash_attn_func = None
-
     def forward(
         self,
         hidden_states: torch.Tensor,
@@ -137,6 +132,7 @@ class Qwen3Attention(nn.Module):
         past_key_value: Optional[Tuple[torch.Tensor, torch.Tensor]] = None,
         use_cache: bool = False,
         output_attentions: bool = False,
+        sparse_idx: Optional[int] = None,
     ) -> Tuple[torch.Tensor, Optional[torch.Tensor], Optional[Tuple[torch.Tensor, torch.Tensor]]]:
         batch_size, seq_len, _ = hidden_states.size()
         
@@ -203,38 +199,4 @@ class Qwen3Attention(nn.Module):
         hidden_states = hidden_states[:, :, None, :, :].expand(batch, num_kv_heads, n_rep, slen, head_dim)
         return hidden_states.reshape(batch, num_kv_heads * n_rep, slen, head_dim)
     
-    def _flash_attention_forward(
-        self,
-        query_states: torch.Tensor,
-        key_states: torch.Tensor,
-        value_states: torch.Tensor,
-        attention_mask: Optional[torch.Tensor] = None,
-    ) -> torch.Tensor:
-        """
-        Flash attention forward pass.
-        
-        Flash attention expects inputs in shape [batch, seq_len, num_heads, head_dim]
-        """
-        batch_size, num_heads, seq_len, head_dim = query_states.shape
-        
-        # Transpose to [batch, seq_len, num_heads, head_dim] for flash attention
-        query_states = query_states.transpose(1, 2)
-        key_states = key_states.transpose(1, 2)
-        value_states = value_states.transpose(1, 2)
-        
-        # Handle GQA by repeating KV heads
-        if self.num_key_value_groups > 1:
-            key_states = key_states.repeat_interleave(self.num_key_value_groups, dim=2)
-            value_states = value_states.repeat_interleave(self.num_key_value_groups, dim=2)
-        
-        # Flash attention
-        attn_output = self._flash_attn_func(
-            query_states,
-            key_states,
-            value_states,
-            dropout_p=self.attention_dropout if self.training else 0.0,
-            causal=True,
-        )
-        
-        # Transpose back to [batch, num_heads, seq_len, head_dim]
-        return attn_output.transpose(1, 2)
+

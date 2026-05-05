@@ -94,6 +94,25 @@ print(tokenizer.decode(output_ids[0], skip_special_tokens=True))
 - ✅ **Mixed precision** - BF16/FP16 training
 - ✅ **Gradient accumulation** - Train with larger effective batch sizes
 - ✅ **Integrated pipeline** - Download, tokenize, and train in one command
+- ✅ **Attention mode toggle** - Run dense SDPA (default) or stochastic sparse flex attention
+
+## Attention Modes
+
+Configure attention in `train_config.json` using:
+
+```json
+"attention": {
+    "type": "dense",
+    "sparse_block_size": 128,
+    "sparse_num_random_blocks": 1,
+    "sparse_mask_pool_size": 1000
+}
+```
+
+- `type="dense"`: unchanged existing SDPA path.
+- `type="sparse_stochastic"`: PhyloLM-style stochastic sparse masks with fixed-length packed training/eval batches.
+- Sparse mask picking uses a dedicated NumPy RNG stream and does not consume model init RNG state.
+- Sparse generation is intentionally not enabled in this iteration.
 
 ## Architecture Overview
 

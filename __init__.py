@@ -12,6 +12,7 @@ from .attention import (
     rotate_half,
     apply_rotary_pos_emb,
 )
+from .sparse_attention import Qwen3SparseStochasticAttention
 from .model import (
     Qwen3MLP,
     Qwen3DecoderLayer,
@@ -26,6 +27,7 @@ __all__ = [
     "Qwen3RotaryEmbedding",
     "Qwen3MLP",
     "Qwen3Attention",
+    "Qwen3SparseStochasticAttention",
     "Qwen3DecoderLayer",
     "Qwen3Model",
     "Qwen3ForCausalLM",
