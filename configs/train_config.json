@@ -1,0 +1,53 @@
+{
+    "model": {
+        "path": "/mloscratch/homes/navasard/qwen3_06b_base",
+        "dtype": "bfloat16",
+        "init_from_scratch": true
+    },
+    "data": {
+        "train_path": "/mloscratch/homes/navasard/data/fineweb/tokenized",
+        "val_path": null,
+        "max_seq_length": 8192,
+        "num_workers": 8
+    },
+    "training": {
+        "output_dir": "./checkpoints",
+        "resume_from_checkpoint": null,
+        "num_epochs": 1,
+        "max_steps": 20005,
+        "per_device_batch_size": 3,
+        "gradient_accumulation_steps": 8,
+        "learning_rate": 5e-4,
+        "weight_decay": 0.01,
+        "warmup_steps": 250,
+        "lr_scheduler": "cosine",
+        "max_grad_norm": 1.0,
+        "save_steps": 1000,
+        "eval_steps": 250,
+        "eval_batches": 200,
+        "logging_steps": 10,
+        "seed": 42,
+        "verbose": true,
+        "checkpoint_activations": false
+    },
+    "distributed": {
+        "strategy": "ddp",
+        "mixed_precision": "bf16"
+    },
+    "wandb": {
+        "enabled": true,
+        "project": "stochastic_sparsity",
+        "name": null,
+        "tags": ["qwen3", "0.6b"]
+    },
+    "attention": {
+        "type": "dense",
+        "sparse_block_size": 128,
+        "sparse_num_random_blocks": 31,
+        "sparse_mask_pool_size": 10000,
+        "sparse_val_dense_compare": false,
+        "sparse_layer_indices": null,
+        "sparse_mask_cache_dir": "/mloscratch/homes/navasard/sparse/mask_cache"
+    }
+
+}

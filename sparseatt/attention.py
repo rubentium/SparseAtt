@@ -10,10 +10,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-try:
-    from .config import Qwen3Config
-except ImportError:
-    from config import Qwen3Config
+from .config import Qwen3Config
 
 
 class Qwen3RMSNorm(nn.Module):

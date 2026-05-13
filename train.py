@@ -1,24 +1,15 @@
-"""
-Training script for Qwen3 with multi-GPU support, wandb logging, and flash attention.
-
-Usage:
-    # Single GPU
-    python train.py --config train_config.json
-    
-    # Multi-GPU with torchrun
-    torchrun --nproc_per_node=4 train.py --config train_config.json
-    
-    # Multi-GPU with accelerate
-    accelerate launch train.py --config train_config.json
-"""
-
 import argparse
 import copy
 import json
 import os
 import math
-import sys
 import time
+
+# Persist torch.compile()'d kernels across runs so startup is fast after the first run.
+os.environ.setdefault(
+    "TORCHINDUCTOR_CACHE_DIR",
+    os.path.expanduser("~/.cache/torch_inductor"),
+)
 import wandb
 import numpy as np
 from pathlib import Path
@@ -28,21 +19,20 @@ from dataclasses import dataclass, asdict
 from datasets import load_from_disk
 
 import torch
-import torch.nn as nn
 import torch.distributed as dist
 from torch.utils.data import Dataset, DataLoader
 from torch.utils.data.distributed import DistributedSampler
 from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.optim.lr_scheduler import LambdaLR
-from config import Qwen3Config
-from model import Qwen3ForCausalLM, load_tokenizer
+from sparseatt.config import Qwen3Config
+from sparseatt.model import Qwen3ForCausalLM, load_tokenizer
+import torch._inductor.config as inductor_config
 
 try:
     from torchinfo import summary
 except ImportError:
     summary = None
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 torch.set_float32_matmul_precision('high')
 
 
@@ -97,6 +87,8 @@ class TrainConfig:
     sparse_mask_pool_size: int = 1000
     sparse_val_dense_compare: bool = False
     sparse_layer_indices: Optional[List[int]] = None
+    sparse_mask_cache_dir: Optional[str] = None
+    dense_mode: bool = False
     
     @classmethod
     def from_json(cls, path: str) -> "TrainConfig":
@@ -168,6 +160,14 @@ class TrainConfig:
         config.sparse_layer_indices = attention_cfg.get(
             "sparse_layer_indices",
             data.get("sparse_layer_indices", config.sparse_layer_indices),
+        )
+        config.sparse_mask_cache_dir = attention_cfg.get(
+            "sparse_mask_cache_dir",
+            data.get("sparse_mask_cache_dir", config.sparse_mask_cache_dir),
+        )
+        config.dense_mode = attention_cfg.get(
+            "dense_mode",
+            data.get("dense_mode", config.dense_mode),
         )
         
         return config
@@ -525,65 +525,124 @@ def run_validation_step(
 
 
 def load_checkpoint(checkpoint_path: str, model, optimizer, scheduler, device, rank: int):
-    """Load model checkpoint and training state."""
+    """Load model checkpoint and training state.
+
+    Returns
+    -------
+    (global_step, resume_epoch, resume_micro_step)
+        resume_epoch      – epoch index to start the training loop from
+        resume_micro_step – number of micro-batches already consumed in that epoch;
+                            the loop should skip this many batches before training.
+    """
     if is_main_process(rank):
         print(f"Loading checkpoint from {checkpoint_path}...")
-    
+
     checkpoint_dir = Path(checkpoint_path)
-    
+
     # Load model weights
     model_path = checkpoint_dir / "model.pt"
     if not model_path.exists():
         raise FileNotFoundError(f"Model checkpoint not found: {model_path}")
-    
-    model_state = torch.load(model_path, map_location=device)
-    if hasattr(model, "module"):
-        model.module.load_state_dict(model_state)
-    else:
-        model.load_state_dict(model_state)
-    
-    # Load training state (optimizer, scheduler, step)
+
+    model_state = torch.load(model_path, map_location=device, weights_only=True)
+    # Normalise checkpoint keys: strip "_orig_mod." prefix if present (checkpoint
+    # was saved from a torch.compile()-wrapped model).
+    if any(k.startswith("_orig_mod.") for k in model_state):
+        model_state = {k.removeprefix("_orig_mod."): v for k, v in model_state.items()}
+    # Drop _rt_pool entries — they are non-learned buffers rebuilt each run and
+    # their shape depends on sparse_mask_pool_size which can differ across configs.
+    model_state = {k: v for k, v in model_state.items() if not k.endswith("._rt_pool")}
+    # Unwrap DDP, then torch.compile's OptimizedModule, so plain keys always match.
+    target = model.module if hasattr(model, "module") else model
+    if hasattr(target, "_orig_mod"):
+        target = target._orig_mod
+    target.load_state_dict(model_state)
+
+    # Load training state (optimizer, scheduler, step, epoch, micro_step)
     training_state_path = checkpoint_dir / "training_state.pt"
     if not training_state_path.exists():
         raise FileNotFoundError(f"Training state not found: {training_state_path}")
-    
+
     training_state = torch.load(training_state_path, map_location=device)
     optimizer.load_state_dict(training_state["optimizer"])
     scheduler.load_state_dict(training_state["scheduler"])
-    step = training_state["step"]
-    
+    step = training_state["step"] - 1
+    resume_epoch = training_state.get("epoch", 0)
+    resume_micro_step = training_state.get("micro_step", 0)
+
+    # Restore per-rank RNG states so stochastic ops are exactly reproducible.
+    rng_path = checkpoint_dir / f"rng_state_rank{rank}.pt"
+    if rng_path.exists():
+        # weights_only=False is required because the file contains numpy arrays
+        # (torch CPU RNG state and numpy RandomState). The file is always written
+        # by this codebase so the source is trusted.
+        rng_state = torch.load(rng_path, map_location="cpu", weights_only=False)
+        torch.set_rng_state(rng_state["torch_cpu"])
+        if torch.cuda.is_available() and rng_state.get("torch_cuda") is not None:
+            torch.cuda.set_rng_state(rng_state["torch_cuda"])
+        np.random.set_state(rng_state["numpy"])
+        # mask_rng is a local RandomState; its state is returned so the caller
+        # can apply it after construction.
+    else:
+        if is_main_process(rank):
+            print(f"Warning: no RNG state file found for rank {rank}; RNG will not be restored.")
+        rng_state = None
+
     if is_main_process(rank):
-        print(f"Resumed from checkpoint at step {step}")
-    
-    return step
+        print(f"Resumed from checkpoint at step {step} (epoch {resume_epoch}, micro_step {resume_micro_step})")
+
+    return step, resume_epoch, resume_micro_step, rng_state
 
 
-def save_checkpoint(model, optimizer, scheduler, step, config: TrainConfig, rank: int):
-    """Save model checkpoint."""
-    if not is_main_process(rank):
-        return
-    
+def save_checkpoint(
+    model,
+    optimizer,
+    scheduler,
+    step: int,
+    config: TrainConfig,
+    rank: int,
+    epoch: int = 0,
+    micro_step: int = 0,
+    mask_rng: Optional[np.random.RandomState] = None,
+    loader_generator: Optional[torch.Generator] = None,
+):
+    """Save model checkpoint, dataloader position, and per-rank RNG states."""
     checkpoint_dir = Path(config.output_dir) / f"checkpoint-{step}"
     checkpoint_dir.mkdir(parents=True, exist_ok=True)
-    
+
+    # Every rank saves its own RNG state and DataLoader generator state for exact resume.
+    rng_state = {
+        "torch_cpu": torch.get_rng_state(),
+        "torch_cuda": torch.cuda.get_rng_state() if torch.cuda.is_available() else None,
+        "numpy": np.random.get_state(),
+        "mask_rng": mask_rng.get_state() if mask_rng is not None else None,
+    }
+    torch.save(rng_state, checkpoint_dir / f"rng_state_rank{rank}.pt")
+    if loader_generator is not None:
+        torch.save(loader_generator.get_state(), checkpoint_dir / f"loader_gen_state_rank{rank}.pt")
+
+    if not is_main_process(rank):
+        return
+
     # Get model state dict (handle DDP)
     model_to_save = model.module if hasattr(model, "module") else model
-    
+
     # Save model
     torch.save(model_to_save.state_dict(), checkpoint_dir / "model.pt")
-    
-    # Save optimizer and scheduler
+
+    # Save optimizer, scheduler, and dataloader position
     torch.save({
         "optimizer": optimizer.state_dict(),
         "scheduler": scheduler.state_dict(),
         "step": step,
+        "epoch": epoch,
+        "micro_step": micro_step,
     }, checkpoint_dir / "training_state.pt")
-    
+
     # Save config
-    model_to_save.config.to_json = lambda: vars(model_to_save.config)
     with open(checkpoint_dir / "config.json", "w") as f:
         json.dump(vars(model_to_save.config), f, indent=2, default=str)
-    
+
     print(f"Saved checkpoint to {checkpoint_dir}")
 
 
@@ -596,10 +655,15 @@ def train(config: TrainConfig):
     # Set seed
     torch.manual_seed(config.seed + rank)
     mask_rng = np.random.RandomState(config.seed + 1 + rank)
+    # mask_rng state is restored after load_checkpoint (below) once resume_mask_rng_state is known.
 
     if config.attention_type not in {"dense", "sparse_stochastic"}:
         raise ValueError(
             f"Unsupported attention_type={config.attention_type}. Expected 'dense' or 'sparse_stochastic'."
+        )
+    if config.dense_mode and config.attention_type != "sparse_stochastic":
+        raise ValueError(
+            "dense_mode=True requires attention_type='sparse_stochastic' so the sparse layers exist to switch over."
         )
     
     # Generate unique run ID and update output directory
@@ -638,6 +702,7 @@ def train(config: TrainConfig):
         "sparse_mask_pool_size": int(config.sparse_mask_pool_size),
         "sparse_max_seq_length": int(config.max_seq_length),
         "sparse_layer_indices": config.sparse_layer_indices,
+        "sparse_mask_cache_dir": config.sparse_mask_cache_dir,
     }
     
     # Determine model loading strategy
@@ -678,7 +743,12 @@ def train(config: TrainConfig):
         )
         model.config.checkpoint_activations = config.checkpoint_activations
         model.model.checkpoint_activations = config.checkpoint_activations
-        
+
+    if config.dense_mode:
+        model.enable_dense_mode()
+        if is_main_process(rank):
+            print("dense_mode=True: sparse attention layers will use standard causal SDPA.")
+
     # Initialize wandb
     if config.wandb_enabled and is_main_process(rank):
         wandb.init(
@@ -742,8 +812,6 @@ def train(config: TrainConfig):
 
     if config.attention_type == "sparse_stochastic":
         try:
-            import torch._inductor.config as inductor_config
-
             backends = getattr(inductor_config, "max_autotune_gemm_backends", "")
             if isinstance(backends, str):
                 backend_set = {token.strip() for token in backends.split(",") if token.strip()}
@@ -813,16 +881,23 @@ def train(config: TrainConfig):
         print(f"Dataset split: {train_size} train, {val_size} validation")
     
     # Create train dataloader
+    # Use a dedicated generator (seeded deterministically) for the DataLoader shuffle
+    # so that its RNG is independent from the global training RNG and can be
+    # saved/restored cleanly across checkpoints.
+    loader_generator = torch.Generator()
+    loader_generator.manual_seed(config.seed + rank)
+
     if world_size > 1:
         train_sampler = DistributedSampler(train_dataset, num_replicas=world_size, rank=rank, shuffle=True)
     else:
         train_sampler = None
-    
+
     train_loader = DataLoader(
-        train_dataset, 
+        train_dataset,
         batch_size=config.per_device_batch_size,
         sampler=train_sampler,
         shuffle=(train_sampler is None),
+        generator=loader_generator if train_sampler is None else None,
         num_workers=config.num_workers,
         pin_memory=True,
         drop_last=True,
@@ -885,8 +960,11 @@ def train(config: TrainConfig):
     
     # Load checkpoint if resuming
     global_step = 0
+    resume_epoch = 0
+    resume_micro_step = 0
+    resume_mask_rng_state = None
     if config.resume_from_checkpoint:
-        global_step = load_checkpoint(
+        global_step, resume_epoch, resume_micro_step, _rng_state = load_checkpoint(
             config.resume_from_checkpoint,
             model,
             optimizer,
@@ -894,6 +972,10 @@ def train(config: TrainConfig):
             device,
             rank
         )
+        if _rng_state is not None:
+            resume_mask_rng_state = _rng_state.get("mask_rng")
+        if resume_mask_rng_state is not None:
+            mask_rng.set_state(resume_mask_rng_state)
         if is_main_process(rank):
             print(f"Resuming training from step {global_step}")
     
@@ -911,11 +993,33 @@ def train(config: TrainConfig):
     if is_main_process(rank):
         print("Starting training...")
     
+    # Restore loader_generator state from checkpoint so the DataLoader shuffle
+    # on resume is identical to what the original run would have produced.
+    resume_loader_gen_state = None
+    if config.resume_from_checkpoint:
+        _gen_path = Path(config.resume_from_checkpoint) / f"loader_gen_state_rank{rank}.pt"
+        if _gen_path.exists():
+            resume_loader_gen_state = torch.load(_gen_path, map_location="cpu", weights_only=True)
+            loader_generator.set_state(resume_loader_gen_state)
+        else:
+            if is_main_process(rank):
+                print("Warning: no loader_gen_state file found; DataLoader shuffle order on resume may differ from original run.")
+
     for epoch in range(config.num_epochs):
+        # Skip epochs that were fully completed before the checkpoint.
+        if epoch < resume_epoch:
+            continue
+
         if train_sampler is not None:
             train_sampler.set_epoch(epoch)
-        
+
+        # How many micro-batches to skip at the start of the resume epoch.
+        skip_micro_batches = resume_micro_step if epoch == resume_epoch else 0
+
         for step, batch in enumerate(train_loader):
+            if step < skip_micro_batches:
+                # Fast-forward: advance the DataLoader without training.
+                continue
             # Move batch to device with non-blocking transfer
             input_ids = batch["input_ids"].to(device, non_blocking=True)
             attention_mask = batch["attention_mask"].to(device, non_blocking=True)
@@ -968,7 +1072,6 @@ def train(config: TrainConfig):
                     
                     # Calculate speed metrics
                     current_time = time.time()
-                    elapsed_time = current_time - start_time
                     
                     # Instantaneous throughput (since last log)
                     time_since_last_log = current_time - last_log_time
@@ -1013,7 +1116,11 @@ def train(config: TrainConfig):
                 
                 # Save checkpoint
                 if global_step % config.save_steps == 0:
-                    save_checkpoint(model, optimizer, scheduler, global_step, config, rank)
+                    save_checkpoint(
+                        model, optimizer, scheduler, global_step, config, rank,
+                        epoch=epoch, micro_step=step + 1, mask_rng=mask_rng,
+                        loader_generator=loader_generator,
+                    )
                 
                 # Check max steps
                 if config.max_steps and global_step >= config.max_steps:
@@ -1023,7 +1130,11 @@ def train(config: TrainConfig):
             break
     
     # Final save
-    save_checkpoint(model, optimizer, scheduler, global_step, config, rank)
+    save_checkpoint(
+        model, optimizer, scheduler, global_step, config, rank,
+        epoch=epoch, micro_step=step + 1, mask_rng=mask_rng,
+        loader_generator=loader_generator,
+    )
     
     if config.wandb_enabled and is_main_process(rank):
         
@@ -1041,7 +1152,7 @@ def main():
     parser.add_argument(
         "--config",
         type=str,
-        default="/mloscratch/homes/navasard/sparse/SparseAtt/train_config.json",
+        default="/mloscratch/homes/navasard/sparse/SparseAtt/configs/train_config_dense_resume.json",
         help="Path to training config JSON",
     )
     parser.add_argument(
@@ -1076,7 +1187,6 @@ def main():
         raise NotImplementedError("Please download the data manually by running the download_and_tokenize.py script, as this functionality has been moved to a separate script.")
     
     train(config)
-
 
 if __name__ == "__main__":
     main()

@@ -5,14 +5,14 @@
         "init_from_scratch": true
     },
     "data": {
-        "train_path": "/mloscratch/homes/navasard/data/the_pile_train/tokenized",
+        "train_path": "/mloscratch/homes/navasard/data/fineweb/tokenized",
         "val_path": null,
         "max_seq_length": 8192,
         "num_workers": 8
     },
     "training": {
         "output_dir": "./checkpoints",
-        "resume_from_checkpoint": null,
+        "resume_from_checkpoint": "/mloscratch/homes/navasard/sparse/checkpoints/run_20260511_191723/checkpoint-16000",
         "num_epochs": 1,
         "max_steps": 20005,
         "per_device_batch_size": 3,
@@ -22,7 +22,7 @@
         "warmup_steps": 250,
         "lr_scheduler": "cosine",
         "max_grad_norm": 1.0,
-        "save_steps": 2000,
+        "save_steps": 1000,
         "eval_steps": 250,
         "eval_batches": 200,
         "logging_steps": 10,
@@ -37,16 +37,17 @@
     "wandb": {
         "enabled": true,
         "project": "stochastic_sparsity",
-        "name": null,
-        "tags": ["qwen3", "0.6b"]
+        "name": "dense-resume-18k",
+        "tags": ["qwen3", "0.6b", "dense-resume"]
     },
     "attention": {
-        "type": "dense",
+        "type": "sparse_stochastic",
+        "dense_mode": true,
         "sparse_block_size": 128,
-        "sparse_num_random_blocks": 19,
-        "sparse_mask_pool_size": 10000,
+        "sparse_num_random_blocks": 31,
+        "sparse_mask_pool_size": 10,
         "sparse_val_dense_compare": false,
-        "sparse_layer_indices": [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27]
+        "sparse_layer_indices": null,
+        "sparse_mask_cache_dir": null
     }
-
 }

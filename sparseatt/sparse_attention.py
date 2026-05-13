@@ -1,0 +1,289 @@
+"""Stochastic sparse attention module separated from dense attention for prototyping."""
+
+import os
+from typing import Optional, Tuple
+
+import torch
+import torch.nn.functional as F
+
+try:
+    from torch.nn.attention.flex_attention import create_block_mask, flex_attention
+except ImportError:
+    create_block_mask = None
+    flex_attention = None
+
+from .config import Qwen3Config
+from .attention import Qwen3Attention, apply_rotary_pos_emb
+
+
+def _causal_mask_mod(b, h, q_idx, kv_idx):
+    """Simple causal mask stored in BlockMask.mask_mod for within-block token masking.
+
+    The block-level sparsity pattern is already encoded in the BlockMask structure
+    (built via create_block_mask + _MaskMod). At flex_attention runtime, mask_mod is
+    only called for *partial* blocks — exclusively the local causal diagonal blocks
+    where q_block == kv_block. In those blocks is_local is always True so the random-
+    block lookup in _MaskMod is dead code. Using a plain causal function avoids the
+    aten.index.Tensor gather that Inductor cannot lower inside a pointwise subgraph.
+    """
+    return q_idx >= kv_idx
+
+
+class _MaskMod:
+    """Picklable mask callable for create_block_mask and BlockMask serialisation.
+
+    Defined at module level so it survives pickle round-trips (e.g. multiprocessing
+    queues, torch.save / torch.load across different entry-points).
+    """
+
+    def __init__(self, rt: torch.Tensor, block_size: int, num_random_blocks: int):
+        # rt: (num_blocks, num_random_blocks) int16, on any device
+        self.rt = rt
+        self.block_size = block_size
+        self.num_random_blocks = num_random_blocks
+
+    def __call__(self, b, h, q_idx, kv_idx):
+        q_block = q_idx // self.block_size
+        kv_block = kv_idx // self.block_size
+        is_local = q_block == kv_block
+        if self.num_random_blocks == 0:
+            return is_local & (q_idx >= kv_idx)
+        is_global = kv_block == self.rt[q_block, 0]
+        for j in range(1, self.num_random_blocks):
+            is_global = is_global | (kv_block == self.rt[q_block, j])
+        return (is_local | is_global) & (q_idx >= kv_idx)
+
+
+class Qwen3SparseStochasticAttention(Qwen3Attention):
+    """Block-sparse stochastic attention with a prebuilt mask pool."""
+
+    def __init__(self, config: Qwen3Config, layer_idx: int, mask_cache_dir: Optional[str] = None):
+        if create_block_mask is None or flex_attention is None:
+            raise ImportError(
+                "Sparse attention requires torch.nn.attention.flex_attention support."
+            )
+
+        self._create_block_mask = create_block_mask
+        self._flex_attention = flex_attention
+
+        super().__init__(config, layer_idx)
+
+        self.seq_len = int(config.sparse_max_seq_length)
+        self.block_size = int(config.sparse_block_size)
+        self.num_blocks = self.seq_len // self.block_size
+        self.mask_pool_size = int(config.sparse_mask_pool_size)
+
+        if self.block_size <= 0:
+            raise ValueError("sparse_block_size must be > 0")
+        if self.block_size % 64 != 0:
+            raise ValueError(
+                "sparse_block_size must be divisible by 64 for stable torch.compile flex-attention kernels"
+            )
+        if self.seq_len <= 0:
+            raise ValueError("sparse_max_seq_length must be > 0")
+        if self.seq_len % self.block_size != 0:
+            raise ValueError(
+                f"sparse_max_seq_length ({self.seq_len}) must be divisible by sparse_block_size ({self.block_size})"
+            )
+        if self.num_blocks < 2:
+            raise ValueError("Sparse attention requires at least 2 blocks")
+        if self.mask_pool_size <= 0:
+            raise ValueError("sparse_mask_pool_size must be > 0")
+
+        self.num_random_blocks = max(
+            0,
+            min(int(config.sparse_num_random_blocks), self.num_blocks - 1),
+        )
+
+        # When True, forward() uses standard causal SDPA instead of flex_attention.
+        # Flip this flag after loading a sparse checkpoint to continue training in dense mode.
+        self.dense_mode: bool = False
+
+        buffer_device = "cuda" if torch.cuda.is_available() else "cpu"
+        self.register_buffer(
+            "_rt_pool",
+            torch.zeros(
+                (self.mask_pool_size, self.num_blocks, self.num_random_blocks),
+                dtype=torch.int16,
+                device=buffer_device,
+            ),
+            persistent=False,  # not a learned weight — rebuilt each run, never saved to checkpoint
+        )
+
+        cache_path = (
+            os.path.join(mask_cache_dir, f"masks_layer_{layer_idx}.pt")
+            if mask_cache_dir is not None
+            else None
+        )
+        # Masks are always kept on CPU to avoid occupying GPU VRAM for the
+        # entire pool (~700 MB/layer × 28 layers = ~20 GB). Only the one mask
+        # selected per forward pass is moved to the compute device on-the-fly.
+        mask_cpu = torch.device("cpu")
+        if cache_path is not None and os.path.isfile(cache_path):
+            self._mask_pool, self._rt_pool = self._load_masks(cache_path, mask_cpu)
+        else:
+            self._mask_pool = self._build_mask_pool(mask_cpu)
+            if cache_path is not None:
+                os.makedirs(mask_cache_dir, exist_ok=True)
+                self.save_masks(cache_path)
+
+    def _build_mask_pool(self, device: torch.device):
+        # Keep mask creation RNG use isolated from model/init RNG streams.
+        cpu_rng_state = torch.random.get_rng_state()
+        cuda_rng_state = torch.cuda.get_rng_state() if torch.cuda.is_available() else None
+        pool = self._build_mask_pool_inner(device)
+        torch.random.set_rng_state(cpu_rng_state)
+        if cuda_rng_state is not None:
+            torch.cuda.set_rng_state(cuda_rng_state)
+        return pool
+
+    def _build_mask_pool_inner(self, device: torch.device):
+        pool = []
+        block_size = self.block_size
+        num_blocks = self.num_blocks
+        num_random_blocks = self.num_random_blocks
+
+        for i in range(self.mask_pool_size):
+            if num_random_blocks > 0:
+                for qb in range(num_blocks):
+                    perm = torch.randperm(num_blocks - 1, device=self._rt_pool.device)[:num_random_blocks].clone()
+                    perm[perm >= qb] += 1
+                    self._rt_pool[i, qb] = perm.to(dtype=self._rt_pool.dtype)
+
+            bm = self._create_block_mask(
+                _MaskMod(self._rt_pool[i].to(device), block_size, num_random_blocks),
+                B=None,
+                H=None,
+                Q_LEN=self.seq_len,
+                KV_LEN=self.seq_len,
+                device=device,
+                BLOCK_SIZE=block_size,
+            )
+            # Replace the stored mask_mod with a simple causal function.
+            # _MaskMod is only needed above to build the correct block structure;
+            # flex_attention's within-block masking only ever needs q_idx >= kv_idx.
+            bm.mask_mod = _causal_mask_mod
+            pool.append(bm)
+
+        return pool
+
+    def save_masks(self, path: str) -> None:
+        """Persist the mask pool and random-block table to disk.
+
+        Stores only raw index tensors from each BlockMask (no callables) so
+        the file is portable across entry-points and Python processes.
+        """
+        mask_tensors = [
+            {
+                "seq_lengths":        bm.seq_lengths,
+                "kv_num_blocks":      bm.kv_num_blocks.cpu(),
+                "kv_indices":         bm.kv_indices.cpu(),
+                "full_kv_num_blocks": bm.full_kv_num_blocks.cpu() if bm.full_kv_num_blocks is not None else None,
+                "full_kv_indices":    bm.full_kv_indices.cpu() if bm.full_kv_indices is not None else None,
+                "q_num_blocks":       bm.q_num_blocks.cpu() if bm.q_num_blocks is not None else None,
+                "q_indices":          bm.q_indices.cpu() if bm.q_indices is not None else None,
+                "full_q_num_blocks":  bm.full_q_num_blocks.cpu() if bm.full_q_num_blocks is not None else None,
+                "full_q_indices":     bm.full_q_indices.cpu() if bm.full_q_indices is not None else None,
+                "BLOCK_SIZE":         bm.BLOCK_SIZE,
+            }
+            for bm in self._mask_pool
+        ]
+        torch.save({"rt_pool": self._rt_pool.cpu(), "mask_tensors": mask_tensors}, path)
+
+    def _load_masks(self, path: str, device: torch.device):
+        """Load a previously saved mask pool from disk."""
+        from torch.nn.attention.flex_attention import BlockMask  # type: ignore
+        data = torch.load(path, map_location=device, weights_only=False)
+        rt_pool = data["rt_pool"].to(device=device, dtype=self._rt_pool.dtype)
+        mask_pool = [
+            BlockMask(
+                seq_lengths=td["seq_lengths"],
+                kv_num_blocks=td["kv_num_blocks"].to(device),
+                kv_indices=td["kv_indices"].to(device),
+                full_kv_num_blocks=td["full_kv_num_blocks"].to(device) if td["full_kv_num_blocks"] is not None else None,
+                full_kv_indices=td["full_kv_indices"].to(device) if td["full_kv_indices"] is not None else None,
+                q_num_blocks=td["q_num_blocks"].to(device) if td["q_num_blocks"] is not None else None,
+                q_indices=td["q_indices"].to(device) if td["q_indices"] is not None else None,
+                full_q_num_blocks=td["full_q_num_blocks"].to(device) if td["full_q_num_blocks"] is not None else None,
+                full_q_indices=td["full_q_indices"].to(device) if td["full_q_indices"] is not None else None,
+                BLOCK_SIZE=td["BLOCK_SIZE"],
+                mask_mod=_causal_mask_mod,
+            )
+            for i, td in enumerate(data["mask_tensors"])
+        ]
+        return mask_pool, rt_pool
+
+    def forward(
+        self,
+        hidden_states: torch.Tensor,
+        attention_mask: Optional[torch.Tensor] = None,
+        position_ids: Optional[torch.Tensor] = None,
+        past_key_value: Optional[Tuple[torch.Tensor, torch.Tensor]] = None,
+        use_cache: bool = False,
+        output_attentions: bool = False,
+        block_mask=None,
+    ) -> Tuple[torch.Tensor, Optional[torch.Tensor], Optional[Tuple[torch.Tensor, torch.Tensor]]]:
+        batch_size, seq_len, _ = hidden_states.size()
+
+        query_states = self.q_proj(hidden_states)
+        key_states = self.k_proj(hidden_states)
+        value_states = self.v_proj(hidden_states)
+
+        query_states = query_states.view(batch_size, seq_len, self.num_heads, self.head_dim).transpose(1, 2)
+        key_states = key_states.view(batch_size, seq_len, self.num_key_value_heads, self.head_dim).transpose(1, 2)
+        value_states = value_states.view(batch_size, seq_len, self.num_key_value_heads, self.head_dim).transpose(1, 2)
+
+        query_states = self.q_norm(query_states)
+        key_states = self.k_norm(key_states)
+
+        cos, sin = self.rotary_emb(value_states, position_ids)
+        query_states, key_states = apply_rotary_pos_emb(query_states, key_states, cos, sin)
+
+        key_states = self._repeat_kv(key_states, self.num_key_value_groups)
+        value_states = self._repeat_kv(value_states, self.num_key_value_groups)
+
+        if self.dense_mode:
+            # Dense fallback: standard causal SDPA — weights are identical to the
+            # sparse checkpoint, only the attention pattern changes.
+            attn_output = F.scaled_dot_product_attention(
+                query_states,
+                key_states,
+                value_states,
+                attn_mask=attention_mask,
+                dropout_p=self.attention_dropout if self.training else 0.0,
+                is_causal=attention_mask is None,
+            )
+        else:
+            if seq_len != self.seq_len:
+                raise ValueError(
+                    f"Sparse attention requires fixed seq_len={self.seq_len}, got {seq_len}"
+                )
+            if attention_mask is not None:
+                raise ValueError(
+                    "Sparse attention expects packed fixed-length batches and no additive attention mask."
+                )
+            if past_key_value is not None or use_cache:
+                raise ValueError("Sparse generation/KV-cache is not enabled in this iteration")
+
+            if block_mask is None:
+                idx = torch.randint(len(self._mask_pool), (1,)).item()
+                block_mask = self._mask_pool[idx]
+            block_mask = block_mask.to(query_states.device)
+            attn_output = self._flex_attention(
+                query_states,
+                key_states,
+                value_states,
+                block_mask=block_mask,
+                enable_gqa=False,
+                kernel_options={"BACKEND": "TRITON"},
+            )
+
+        attn_weights = None
+        attn_output = attn_output.transpose(1, 2).contiguous()
+        attn_output = attn_output.reshape(batch_size, seq_len, self.attention_hidden_size)
+        attn_output = self.o_proj(attn_output)
+
+        if not output_attentions:
+            attn_weights = None
+
+        return attn_output, attn_weights, None

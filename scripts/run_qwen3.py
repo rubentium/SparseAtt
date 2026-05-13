@@ -4,13 +4,11 @@ Example script showing how to load and run the Qwen3-0.6B-Base model.
 
 import sys
 import os
-
-# Add parent directory to path for imports when running directly
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import torch
-from config import Qwen3Config
-from model import Qwen3ForCausalLM, load_tokenizer
+from sparseatt.config import Qwen3Config
+from sparseatt.model import Qwen3ForCausalLM, load_tokenizer
 
 
 def main():

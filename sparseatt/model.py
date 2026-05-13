@@ -11,14 +11,9 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint
 
-try:
-    from .config import Qwen3Config
-    from .attention import Qwen3RMSNorm, Qwen3Attention
-    from .sparse_attention import Qwen3SparseStochasticAttention
-except ImportError:
-    from config import Qwen3Config
-    from attention import Qwen3RMSNorm, Qwen3Attention
-    from sparse_attention import Qwen3SparseStochasticAttention
+from .config import Qwen3Config
+from .attention import Qwen3RMSNorm, Qwen3Attention
+from .sparse_attention import Qwen3SparseStochasticAttention
 
 
 class Qwen3MLP(nn.Module):
@@ -49,7 +44,7 @@ class Qwen3DecoderLayer(nn.Module):
         self.is_sparse = config.is_layer_sparse(layer_idx)
 
         if self.is_sparse:
-            self.self_attn = Qwen3SparseStochasticAttention(config, layer_idx)
+            self.self_attn = Qwen3SparseStochasticAttention(config, layer_idx, mask_cache_dir=config.sparse_mask_cache_dir)
         else:
             self.self_attn = Qwen3Attention(config, layer_idx)
         self.mlp = Qwen3MLP(config)
@@ -135,15 +130,19 @@ class Qwen3Model(nn.Module):
         if attention_mask is None:
             attention_mask = torch.ones(batch_size, seq_len, dtype=torch.bool, device=input_ids.device)
 
-        has_any_sparse = any(layer.is_sparse for layer in self.layers)
-        has_any_dense = any(not layer.is_sparse for layer in self.layers)
-        if has_any_sparse and (attention_mask == 0).any():
+        # A sparse layer running in dense_mode behaves like a dense layer for masking purposes.
+        def _is_effectively_dense(layer):
+            return not layer.is_sparse or layer.self_attn.dense_mode
+
+        has_any_truly_sparse = any(layer.is_sparse and not layer.self_attn.dense_mode for layer in self.layers)
+        has_any_effectively_dense = any(_is_effectively_dense(layer) for layer in self.layers)
+        if has_any_truly_sparse and (attention_mask == 0).any():
             raise ValueError(
                 "Sparse attention currently supports packed fixed-length batches only"
             )
         causal_mask = (
             self._prepare_causal_mask(attention_mask, hidden_states, past_key_values)
-            if has_any_dense
+            if has_any_effectively_dense
             else None
         )
         
@@ -159,7 +158,7 @@ class Qwen3Model(nn.Module):
             
             past_key_value = past_key_values[idx] if past_key_values is not None else None
             block_mask = sparse_indices[idx] if sparse_indices is not None else None
-            layer_attn_mask = None if decoder_layer.is_sparse else causal_mask
+            layer_attn_mask = causal_mask if _is_effectively_dense(decoder_layer) else None
             if self.checkpoint_activations:
                 hidden_states, attn_weights, present_key_value = checkpoint(
                     decoder_layer,
@@ -256,6 +255,20 @@ class Qwen3ForCausalLM(nn.Module):
                 module.bias.data.zero_()
         elif isinstance(module, nn.Embedding):
             module.weight.data.normal_(mean=0.0, std=std)
+
+    def enable_dense_mode(self, enabled: bool = True) -> None:
+        """Switch all sparse attention layers to/from standard causal SDPA.
+
+        Call this after loading a sparse checkpoint to continue training in
+        dense mode without changing any weights:
+
+            model = Qwen3ForCausalLM(config)
+            model.load_state_dict(torch.load("checkpoint/pytorch_model.bin"))
+            model.enable_dense_mode()
+        """
+        for layer in self.model.layers:
+            if layer.is_sparse:
+                layer.self_attn.dense_mode = enabled
 
     def forward(
         self,

@@ -37,6 +37,8 @@ class Qwen3Config:
     # When set, only the listed layer indices use sparse attention; all others use dense.
     # When None (default), attention_type applies to all layers uniformly.
     sparse_layer_indices: Optional[List[int]] = None
+    # Directory to cache pre-built block masks (one file per layer). If None, masks are rebuilt every run.
+    sparse_mask_cache_dir: Optional[str] = None
 
     def is_layer_sparse(self, layer_idx: int) -> bool:
         """Return True if this layer should use sparse stochastic attention."""
