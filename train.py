@@ -397,7 +397,7 @@ def _sample_sparse_indices(model, config: TrainConfig, mask_rng: Optional[np.ran
     # KV_LEN, BLOCK_SIZE) — not on which random blocks are chosen — so
     # different masks across steps cause zero recompilations.
     return [
-        layer.self_attn._mask_pool[int(idx) % pool_size] if layer.is_sparse else None
+        layer.self_attn.pick_mask(int(idx)) if layer.is_sparse else None
         for layer, idx in zip(layers, indices)
     ]
 
@@ -411,7 +411,11 @@ def _build_dense_eval_model(train_model, device: torch.device, dtype: torch.dtyp
 
 def _sync_dense_eval_model_weights(train_model, dense_eval_model):
     train_base = _unwrap_base_model(train_model)
-    dense_eval_model.load_state_dict(train_base.state_dict(), strict=False)
+    missing, unexpected = dense_eval_model.load_state_dict(train_base.state_dict(), strict=False)
+    if missing or unexpected:
+        print(f"[sync_dense_eval] missing={len(missing)} unexpected={len(unexpected)}")
+        if missing: print("    missing[:10]:", missing[:10])
+        if unexpected: print("    unexpected[:10]:", unexpected[:10])
 
 
 def evaluate(
@@ -462,12 +466,10 @@ def evaluate(
             num_batches += 1
     
     avg_loss = total_loss / num_batches if num_batches > 0 else 0.0
-    
-    # Sync across processes if distributed
-    if torch.distributed.is_initialized():
-        loss_tensor = torch.tensor([total_loss, num_batches], device=device)
-        torch.distributed.all_reduce(loss_tensor)
-        avg_loss = loss_tensor[0].item() / loss_tensor[1].item() if loss_tensor[1].item() > 0 else 0.0
+
+    # evaluate() is called only on rank 0 (gated by is_main_process in the train loop).
+    # All-reduce across ranks is therefore unreachable and has been removed to avoid
+    # potential deadlocks if the gating is ever adjusted.
     
     # Calculate perplexity
     perplexity = math.exp(avg_loss) if avg_loss < 100 else float('inf')
@@ -568,7 +570,7 @@ def load_checkpoint(checkpoint_path: str, model, optimizer, scheduler, device, r
     training_state = torch.load(training_state_path, map_location=device)
     optimizer.load_state_dict(training_state["optimizer"])
     scheduler.load_state_dict(training_state["scheduler"])
-    step = training_state["step"] - 1
+    step = training_state["step"]
     resume_epoch = training_state.get("epoch", 0)
     resume_micro_step = training_state.get("micro_step", 0)
 
@@ -1052,6 +1054,20 @@ def train(config: TrainConfig):
             if is_main_process(rank):
                 print("Warning: no loader_gen_state file found; DataLoader shuffle order on resume may differ from original run.")
 
+    # On resume, run one validation pass at the restored global_step before any
+    # new training work, so the baseline metric is logged at the correct step.
+    if config.resume_from_checkpoint and global_step > 0 and is_main_process(rank):
+        run_validation_step(
+            model=model,
+            val_loader=val_loader,
+            device=device,
+            config=config,
+            rank=rank,
+            mask_rng=mask_rng,
+            global_step=global_step,
+            dense_eval_model=dense_eval_model,
+        )
+
     for epoch in range(config.num_epochs):
         # Skip epochs that were fully completed before the checkpoint.
         if epoch < resume_epoch:
@@ -1202,37 +1218,9 @@ def main():
         default="/mloscratch/homes/navasard/sparse/SparseAtt/configs/train_config_dense_resume.json",
         help="Path to training config JSON",
     )
-    parser.add_argument(
-        "--download_data",
-        action="store_true",
-        help="Download and tokenize dataset before training",
-    )
-    parser.add_argument(
-        "--dataset",
-        type=str,
-        default="pile",
-        help="Dataset to download (pile, wikitext, etc.)",
-    )
-    parser.add_argument(
-        "--num_shards",
-        type=int,
-        default=None,
-        help="Number of shards to download (for Pile dataset)",
-    )
-    parser.add_argument(
-        "--tokenize_workers",
-        type=int,
-        default=None,
-        help="Number of parallel workers for tokenization",
-    )
     args = parser.parse_args()
-    
+
     config = TrainConfig.from_json(args.config)
-    
-    # Download and tokenize data if requested
-    if args.download_data:
-        raise NotImplementedError("Please download the data manually by running the download_and_tokenize.py script, as this functionality has been moved to a separate script.")
-    
     train(config)
 
 if __name__ == "__main__":

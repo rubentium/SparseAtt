@@ -416,7 +416,11 @@ class Qwen3ForCausalLM(nn.Module):
             weights_path = os.path.join(model_path, "pytorch_model.bin")
             state_dict = torch.load(weights_path, map_location="cpu")
         
-        model.load_state_dict(state_dict, strict=False)
+        missing, unexpected = model.load_state_dict(state_dict, strict=False)
+        if missing or unexpected:
+            print(f"[load] missing={len(missing)} unexpected={len(unexpected)}")
+            if missing: print("    missing[:10]:", missing[:10])
+            if unexpected: print("    unexpected[:10]:", unexpected[:10])
         model = model.to(device=device, dtype=dtype)
         model.eval()
         

@@ -16,6 +16,21 @@ from .config import Qwen3Config
 from .attention import Qwen3Attention, apply_rotary_pos_emb
 
 
+def sample_rt_row(
+    num_blocks: int,
+    num_random_blocks: int,
+    qb: int,
+    device: torch.device,
+) -> torch.Tensor:
+    r"""Sample ``num_random_blocks`` KV-block indices uniformly from
+    ``[0, num_blocks) \ {qb}``.  Causality is enforced separately by the
+    mask_mod; both past and future blocks are candidates here.
+    """
+    perm = torch.randperm(num_blocks - 1, device=device)[:num_random_blocks].clone()
+    perm[perm >= qb] += 1
+    return perm
+
+
 def _causal_mask_mod(b, h, q_idx, kv_idx):
     """Simple causal mask stored in BlockMask.mask_mod for within-block token masking.
 
@@ -34,6 +49,10 @@ class _MaskMod:
 
     Defined at module level so it survives pickle round-trips (e.g. multiprocessing
     queues, torch.save / torch.load across different entry-points).
+
+    ``rt`` holds indices sampled uniformly from all non-diagonal blocks (past *and*
+    future).  Any entry with ``kv_block > qb`` is zeroed by the ``q_idx >= kv_idx``
+    clause in ``__call__`` and never materialised as an attended block.
     """
 
     def __init__(self, rt: torch.Tensor, block_size: int, num_random_blocks: int):
@@ -120,7 +139,9 @@ class Qwen3SparseStochasticAttention(Qwen3Attention):
         # selected per forward pass is moved to the compute device on-the-fly.
         mask_cpu = torch.device("cpu")
         if cache_path is not None and os.path.isfile(cache_path):
-            self._mask_pool, self._rt_pool = self._load_masks(cache_path, mask_cpu)
+            mask_pool, rt = self._load_masks(cache_path, mask_cpu)
+            self._mask_pool = mask_pool
+            self._rt_pool.copy_(rt.to(self._rt_pool.device, dtype=self._rt_pool.dtype))
         else:
             self._mask_pool = self._build_mask_pool(mask_cpu)
             if cache_path is not None:
@@ -146,8 +167,7 @@ class Qwen3SparseStochasticAttention(Qwen3Attention):
         for i in range(self.mask_pool_size):
             if num_random_blocks > 0:
                 for qb in range(num_blocks):
-                    perm = torch.randperm(num_blocks - 1, device=self._rt_pool.device)[:num_random_blocks].clone()
-                    perm[perm >= qb] += 1
+                    perm = sample_rt_row(num_blocks, num_random_blocks, qb, self._rt_pool.device)
                     self._rt_pool[i, qb] = perm.to(dtype=self._rt_pool.dtype)
 
             bm = self._create_block_mask(
@@ -287,3 +307,7 @@ class Qwen3SparseStochasticAttention(Qwen3Attention):
             attn_weights = None
 
         return attn_output, attn_weights, None
+
+    def pick_mask(self, idx: int):
+        """Return the BlockMask at position ``idx`` (wraps around pool size)."""
+        return self._mask_pool[idx % len(self._mask_pool)]

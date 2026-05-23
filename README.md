@@ -110,7 +110,14 @@ Configure attention in `train_config.json` using:
 ```
 
 - `type="dense"`: unchanged existing SDPA path.
-- `type="sparse_stochastic"`: PhyloLM-style stochastic sparse masks with fixed-length packed training/eval batches.
+- `type="sparse_stochastic"`: canonical stochastic sparse attention.
+  Each query block always attends to its own (local/diagonal) block.
+  In addition, `sparse_num_random_blocks` indices are sampled **uniformly from all
+  non-diagonal blocks** (past and future); a causal filter (`q_idx >= kv_idx`) is
+  then applied so above-diagonal picks are dropped at mask-build time.  The effective
+  number of random globals per query block therefore grows with the block's position.
+  See [docs/SPARSE_SAMPLING_ALGORITHM.md](docs/SPARSE_SAMPLING_ALGORITHM.md) for
+  the full algorithm description and observable sparsity characteristics.
 - Sparse mask picking uses a dedicated NumPy RNG stream and does not consume model init RNG state.
 - Sparse generation is intentionally not enabled in this iteration.
 

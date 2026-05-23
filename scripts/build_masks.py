@@ -30,7 +30,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import torch
 
-from sparseatt.sparse_attention import _MaskMod  # type: ignore
+from sparseatt.sparse_attention import _MaskMod, sample_rt_row  # type: ignore
 
 try:
     from tqdm import tqdm
@@ -84,8 +84,7 @@ def _build_layer(
     for i in range(p.mask_pool_size):
         if p.num_random_blocks > 0:
             for qb in range(p.num_blocks):
-                perm = torch.randperm(p.num_blocks - 1, device=device)[: p.num_random_blocks].clone()
-                perm[perm >= qb] += 1
+                perm = sample_rt_row(p.num_blocks, p.num_random_blocks, qb, device)
                 rt_pool[i, qb] = perm.to(dtype=torch.int16)
 
         bm = create_block_mask(

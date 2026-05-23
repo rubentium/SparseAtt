@@ -1,15 +1,20 @@
 """
-Profile why causal-only random block sampling doesn't speed up flex_attention
-compared to sampling all blocks (including future) then masking them.
+Benchmark canonical stochastic sparse attention (per docs/SPARSE_SAMPLING_ALGORITHM.md)
+against dense causal flex attention across a range of sequence lengths.
 
-Hypothesis: create_block_mask already prunes fully-empty block pairs at build
-time, so both mask pools end up with identical kv_num_blocks per query block
-and identical flex_attention compute.
+The script measures build time for the mask pool, per-query-block sparsity via
+block_stats, and wall-clock flex_attention latency for both sparse and dense-causal
+masks at configurable sequence lengths.
 """
 
-import sys, time
+import os
+import sys
+import time
 import torch
 from torch.nn.attention.flex_attention import create_block_mask, flex_attention
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from sparseatt.sparse_attention import sample_rt_row
 
 # ── config matching train_config.json ────────────────────────────────────────
 SEQ_LEN        = 1024
@@ -28,13 +33,20 @@ NUM_BLOCKS     = SEQ_LEN // BLOCK_SIZE   # 8
 
 # ── helpers ───────────────────────────────────────────────────────────────────
 
-def build_masks_old(rt_pool):
-    """Original: sample from all non-diagonal blocks (can include future)."""
+def _build_masks(rt_pool, num_blocks=None, seq_len=None, pool_size=None):
+    """Canonical sampler: uniform over non-diagonal blocks; causality enforced by mask.
+    See docs/SPARSE_SAMPLING_ALGORITHM.md for the full algorithm description.
+    """
+    if num_blocks is None:
+        num_blocks = NUM_BLOCKS
+    if seq_len is None:
+        seq_len = SEQ_LEN
+    if pool_size is None:
+        pool_size = POOL_SIZE
     pool = []
-    for i in range(POOL_SIZE):
-        for qb in range(NUM_BLOCKS):
-            perm = torch.randperm(NUM_BLOCKS - 1, device=DEVICE)[:NUM_RANDOM].clone()
-            perm[perm >= qb] += 1          # skip diagonal
+    for i in range(pool_size):
+        for qb in range(num_blocks):
+            perm = sample_rt_row(num_blocks, NUM_RANDOM, qb, DEVICE)
             rt_pool[i, qb] = perm.to(dtype=rt_pool.dtype)
 
         def make_mod(rt, bs, nrb):
@@ -50,39 +62,7 @@ def build_masks_old(rt_pool):
 
         pool.append(create_block_mask(
             make_mod(rt_pool[i], BLOCK_SIZE, NUM_RANDOM),
-            B=None, H=None, Q_LEN=SEQ_LEN, KV_LEN=SEQ_LEN,
-            device=DEVICE, BLOCK_SIZE=BLOCK_SIZE,
-        ))
-    return pool
-
-
-def build_masks_new(rt_pool):
-    """New: only sample from causally valid past blocks."""
-    pool = []
-    for i in range(POOL_SIZE):
-        for qb in range(NUM_BLOCKS):
-            num_past = qb
-            actual   = min(NUM_RANDOM, num_past)
-            if actual > 0:
-                perm = torch.randperm(num_past, device=DEVICE)[:actual]
-                rt_pool[i, qb, :actual] = perm.to(dtype=rt_pool.dtype)
-            if actual < NUM_RANDOM:
-                rt_pool[i, qb, actual:] = qb  # fill with diagonal (no-op)
-
-        def make_mod(rt, bs, nrb):
-            def mask_mod(b, h, q_idx, kv_idx):
-                q_block  = q_idx  // bs
-                kv_block = kv_idx // bs
-                is_local  = q_block == kv_block
-                is_global = kv_block == rt[q_block, 0]
-                for j in range(1, nrb):
-                    is_global = is_global | (kv_block == rt[q_block, j])
-                return (is_local | is_global) & (q_idx >= kv_idx)
-            return mask_mod
-
-        pool.append(create_block_mask(
-            make_mod(rt_pool[i], BLOCK_SIZE, NUM_RANDOM),
-            B=None, H=None, Q_LEN=SEQ_LEN, KV_LEN=SEQ_LEN,
+            B=None, H=None, Q_LEN=seq_len, KV_LEN=seq_len,
             device=DEVICE, BLOCK_SIZE=BLOCK_SIZE,
         ))
     return pool
@@ -93,9 +73,12 @@ def block_stats(pool, label):
     m = pool[0]
     # kv_num_blocks shape varies by torch version; flatten to 1-D
     kvn = m.kv_num_blocks.flatten()
+    total = kvn.sum().item()
+    if m.full_kv_num_blocks is not None:
+        total += m.full_kv_num_blocks.flatten().sum().item()
     print(f"\n[{label}] kv_num_blocks per query block (mask 0):")
     print("  " + "  ".join(f"qb{i}:{v.item()}" for i, v in enumerate(kvn)))
-    print(f"  total kv blocks attended: {kvn.sum().item()}  "
+    print(f"  total kv blocks attended: {total}  "
           f"(max possible causal = {NUM_BLOCKS*(NUM_BLOCKS+1)//2})")
 
 
@@ -123,22 +106,16 @@ def time_flex(pool, q, k, v, label):
 def main():
     torch.manual_seed(0)
 
-    rt_old = torch.zeros(POOL_SIZE, NUM_BLOCKS, NUM_RANDOM, dtype=torch.int16, device=DEVICE)
-    rt_new = torch.zeros(POOL_SIZE, NUM_BLOCKS, NUM_RANDOM, dtype=torch.int16, device=DEVICE)
+    rt_sparse = torch.zeros(POOL_SIZE, NUM_BLOCKS, NUM_RANDOM, dtype=torch.int16, device=DEVICE)
 
-    print("Building mask pools …", flush=True)
-    pool_old = build_masks_old(rt_old)
-    pool_new = build_masks_new(rt_new)
+    print("Building mask pool …", flush=True)
+    pool_sparse = _build_masks(rt_sparse)
 
-    # ── sparsity comparison ───────────────────────────────────────────────────
-    block_stats(pool_old, "OLD (can sample future blocks)")
-    block_stats(pool_new, "NEW (causal-only sampling)")
+    # ── sparsity report ───────────────────────────────────────────────────────
+    block_stats(pool_sparse, "sparse")
 
-    # Show the raw rt_pool to see if future blocks were actually sampled
-    print(f"\n[OLD] rt_pool[0] (random block indices per query block):")
-    print(rt_old[0].cpu().tolist())
-    print(f"[NEW] rt_pool[0] (random block indices per query block):")
-    print(rt_new[0].cpu().tolist())
+    print(f"\n[sparse] rt_pool[0] (random block indices per query block):")
+    print(rt_sparse[0].cpu().tolist())
 
     # ── timing ───────────────────────────────────────────────────────────────
     q = torch.randn(BATCH, NUM_HEADS, SEQ_LEN, HEAD_DIM, device=DEVICE, dtype=DTYPE)
@@ -146,10 +123,7 @@ def main():
     v = torch.randn(BATCH, NUM_HEADS, SEQ_LEN, HEAD_DIM, device=DEVICE, dtype=DTYPE)
 
     print()
-    t_old = time_flex(pool_old, q, k, v, "OLD")
-    t_new = time_flex(pool_new, q, k, v, "NEW")
-
-    print(f"\nSpeedup NEW vs OLD: {t_old/t_new:.3f}x")
+    t_sparse = time_flex(pool_sparse, q, k, v, "sparse")
 
     # ── dense causal baseline ─────────────────────────────────────────────────
     def dense_causal_mod(b, h, q_idx, kv_idx):
@@ -159,8 +133,8 @@ def main():
         device=DEVICE, BLOCK_SIZE=BLOCK_SIZE,
     )
     pool_dense = [dense_mask]
-    t_dense = time_flex(pool_dense, q, k, v, "DENSE-CAUSAL")
-    print(f"Sparse-OLD vs dense-causal: {t_dense/t_old:.3f}x speedup for sparse")
+    t_dense = time_flex(pool_dense, q, k, v, "dense-causal")
+    print(f"Sparse vs dense-causal: {t_dense/t_sparse:.3f}x speedup for sparse")
 
     # ── sweep seq_len to find crossover ──────────────────────────────────────
     print("\n--- seq_len sweep (compiled, sparse vs dense-causal) ---")
@@ -170,25 +144,8 @@ def main():
         if nb < 2:
             continue
         rt = torch.zeros(1, nb, NUM_RANDOM, dtype=torch.int16, device=DEVICE)
-        # build one sparse mask (causal-only sampling)
-        for qb in range(nb):
-            num_past = qb; actual = min(NUM_RANDOM, num_past)
-            if actual > 0:
-                rt[0, qb, :actual] = torch.randperm(num_past, device=DEVICE)[:actual].to(dtype=rt.dtype)
-            if actual < NUM_RANDOM:
-                rt[0, qb, actual:] = qb
-        def _make_mod(r, bs, nrb):
-            def mm(b, h, q_idx, kv_idx):
-                qb = q_idx // bs; kb = kv_idx // bs
-                is_local = qb == kb
-                is_global = kb == r[qb, 0]
-                for j in range(1, nrb):
-                    is_global = is_global | (kb == r[qb, j])
-                return (is_local | is_global) & (q_idx >= kv_idx)
-            return mm
-        smask = create_block_mask(_make_mod(rt[0], BLOCK_SIZE, NUM_RANDOM),
-                                  B=None, H=None, Q_LEN=slen, KV_LEN=slen,
-                                  device=DEVICE, BLOCK_SIZE=BLOCK_SIZE)
+        pool_s = _build_masks(rt, num_blocks=nb, seq_len=slen, pool_size=1)
+        smask = pool_s[0]
         def _dense_mod(b, h, q_idx, kv_idx): return q_idx >= kv_idx
         dmask = create_block_mask(_dense_mod, B=None, H=None, Q_LEN=slen, KV_LEN=slen,
                                   device=DEVICE, BLOCK_SIZE=BLOCK_SIZE)
@@ -198,6 +155,8 @@ def main():
         td = time_flex([dmask], qq, kk, vv, f"dense @{slen}")
         total_causal = nb * (nb + 1) // 2
         total_sparse = smask.kv_num_blocks.flatten().sum().item()
+        if smask.full_kv_num_blocks is not None:
+            total_sparse += smask.full_kv_num_blocks.flatten().sum().item()
         sparsity = 100.0 * (1.0 - total_sparse / total_causal)
         print(f"{slen:>10}  {ts:>10.3f}  {td:>10.3f}  {td/ts:>10.3f}x  {sparsity:>9.1f}%")
 
