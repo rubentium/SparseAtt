@@ -53,6 +53,7 @@ class TrainConfig:
     # Training
     output_dir: str = "./checkpoints"
     resume_from_checkpoint: Optional[str] = None  # Path to checkpoint dir to resume from
+    force_new_run: bool = False  # Set True to start fresh even if a previous checkpoint exists
     num_epochs: int = 1
     max_steps: Optional[int] = None
     per_device_batch_size: int = 2
@@ -113,6 +114,7 @@ class TrainConfig:
             t = data["training"]
             config.output_dir = t.get("output_dir", config.output_dir)
             config.resume_from_checkpoint = t.get("resume_from_checkpoint", config.resume_from_checkpoint)
+            config.force_new_run = t.get("force_new_run", config.force_new_run)
             config.num_epochs = t.get("num_epochs", config.num_epochs)
             config.max_steps = t.get("max_steps", config.max_steps)
             config.per_device_batch_size = t.get("per_device_batch_size", config.per_device_batch_size)
@@ -646,6 +648,23 @@ def save_checkpoint(
     print(f"Saved checkpoint to {checkpoint_dir}")
 
 
+def find_latest_checkpoint(output_dir: str) -> Optional[str]:
+    """Return the path of the most recent checkpoint inside output_dir/run_*/, or None."""
+    output_path = Path(output_dir)
+    if not output_path.exists():
+        return None
+    run_dirs = sorted(output_path.glob("run_*"), reverse=True)  # newest name first
+    for run_dir in run_dirs:
+        checkpoints = sorted(
+            run_dir.glob("checkpoint-*"),
+            key=lambda p: int(p.name.split("-")[-1]),
+            reverse=True,
+        )
+        if checkpoints:
+            return str(checkpoints[0])
+    return None
+
+
 def train(config: TrainConfig):
     """Main training function."""
     # Setup distributed
@@ -666,19 +685,56 @@ def train(config: TrainConfig):
             "dense_mode=True requires attention_type='sparse_stochastic' so the sparse layers exist to switch over."
         )
     
+    # Auto-detect latest checkpoint to resume from if not explicitly specified
+    if not config.resume_from_checkpoint and not config.force_new_run:
+        latest_ckpt = find_latest_checkpoint(config.output_dir)
+        if latest_ckpt is not None:
+            config.resume_from_checkpoint = latest_ckpt
+            if is_main_process(rank):
+                print(f"Auto-resuming from latest checkpoint: {latest_ckpt}")
+
     # Generate unique run ID and update output directory
-    if config.resume_from_checkpoint:
-        # When resuming, use the same output directory as the checkpoint
+    if config.resume_from_checkpoint and not config.force_new_run:
+        # Truly resuming the same run — reuse its output directory so wandb
+        # and optimizer state continue from where they left off.
         config.output_dir = str(Path(config.resume_from_checkpoint).parent)
         if is_main_process(rank):
             print(f"Resuming: Using existing output directory {config.output_dir}")
     else:
-        # Create new run with unique ID
+        # Either a completely fresh run or a fork (force_new_run=True with a
+        # resume_from_checkpoint for weights only) — always create a new dir
+        # so a new wandb run is created instead of hijacking the old one.
         run_id = datetime.now().strftime("%Y%m%d_%H%M%S")
         config.output_dir = os.path.join(config.output_dir, f"run_{run_id}")
         if is_main_process(rank):
             print(f"New run: Checkpoints will be saved to {config.output_dir}")
             Path(config.output_dir).mkdir(parents=True, exist_ok=True)
+
+    # Initialize wandb early so the run ID is persisted before the heavy model
+    # loading begins.  If the process crashes during model loading the run ID
+    # file will already be on disk, allowing the next restart to continue into
+    # the same wandb run.
+    if config.wandb_enabled and is_main_process(rank):
+        wandb_run_id_path = Path(config.output_dir) / "wandb_run_id.txt"
+        prior_wandb_id = wandb_run_id_path.read_text().strip() if wandb_run_id_path.exists() else None
+        if prior_wandb_id:
+            print(f"Resuming wandb run {prior_wandb_id}")
+            wandb.init(
+                project=config.wandb_project,
+                name=config.wandb_name,
+                tags=config.wandb_tags,
+                config=vars(config),
+                id=prior_wandb_id,
+                resume="must",
+            )
+        else:
+            wandb.init(
+                project=config.wandb_project,
+                name=config.wandb_name,
+                tags=config.wandb_tags,
+                config=vars(config),
+            )
+            wandb_run_id_path.write_text(wandb.run.id)
 
     if is_main_process(rank):
         print("Running config:")
@@ -748,15 +804,6 @@ def train(config: TrainConfig):
         model.enable_dense_mode()
         if is_main_process(rank):
             print("dense_mode=True: sparse attention layers will use standard causal SDPA.")
-
-    # Initialize wandb
-    if config.wandb_enabled and is_main_process(rank):
-        wandb.init(
-            project=config.wandb_project,
-            name=config.wandb_name,
-            tags=config.wandb_tags,
-            config=vars(config),
-        )
     
     # Print model architecture BEFORE torch.compile so torchinfo hooks don't
     # survive into the compiled region (which would cause recompile storms).

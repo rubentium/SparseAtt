@@ -13,6 +13,7 @@
     "training": {
         "output_dir": "./checkpoints",
         "resume_from_checkpoint": null,
+        "force_new_run": false,
         "num_epochs": 1,
         "max_steps": 20005,
         "per_device_batch_size": 3,
@@ -37,17 +38,17 @@
     "wandb": {
         "enabled": true,
         "project": "stochastic_sparsity",
-        "name": null,
+        "name": "sparse 30%",
         "tags": ["qwen3", "0.6b"]
     },
     "attention": {
-        "type": "dense",
+        "type": "sparse_stochastic",
         "sparse_block_size": 128,
-        "sparse_num_random_blocks": 31,
-        "sparse_mask_pool_size": 10000,
+        "sparse_num_random_blocks": 18,
+        "sparse_mask_pool_size": 2000,
         "sparse_val_dense_compare": false,
         "sparse_layer_indices": null,
-        "sparse_mask_cache_dir": "/mloscratch/homes/navasard/sparse/mask_cache"
+        "sparse_mask_cache_dir": "/mloscratch/homes/navasard/sparse/mask_cache_19"
     }
 
 }

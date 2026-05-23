@@ -12,7 +12,8 @@
     },
     "training": {
         "output_dir": "./checkpoints",
-        "resume_from_checkpoint": "/mloscratch/homes/navasard/sparse/checkpoints/run_20260511_191723/checkpoint-16000",
+        "resume_from_checkpoint": "/mloscratch/homes/navasard/sparse/checkpoints/run_20260517_023855/checkpoint-18000",
+        "force_new_run": true,
         "num_epochs": 1,
         "max_steps": 20005,
         "per_device_batch_size": 3,
@@ -37,7 +38,7 @@
     "wandb": {
         "enabled": true,
         "project": "stochastic_sparsity",
-        "name": "dense-resume-18k",
+        "name": "dense continued 8k",
         "tags": ["qwen3", "0.6b", "dense-resume"]
     },
     "attention": {
