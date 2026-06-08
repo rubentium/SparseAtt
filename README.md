@@ -105,7 +105,8 @@ Configure attention in `train_config.json` using:
     "type": "dense",
     "sparse_block_size": 128,
     "sparse_num_random_blocks": 1,
-    "sparse_mask_pool_size": 1000
+    "sparse_mask_pool_size": 1000,
+    "dense_step_intervals": [[4750, 5000], [14750, 15000]]
 }
 ```
 
@@ -119,6 +120,7 @@ Configure attention in `train_config.json` using:
   See [docs/SPARSE_SAMPLING_ALGORITHM.md](docs/SPARSE_SAMPLING_ALGORITHM.md) for
   the full algorithm description and observable sparsity characteristics.
 - Sparse mask picking uses a dedicated NumPy RNG stream and does not consume model init RNG state.
+- `dense_step_intervals`: optional inclusive optimizer-step ranges that temporarily force sparse layers to run dense SDPA during both training and validation. Outside those ranges the model returns to stochastic sparse attention.
 - Sparse generation is intentionally not enabled in this iteration.
 
 ## Architecture Overview

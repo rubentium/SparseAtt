@@ -2,30 +2,34 @@
     "model": {
         "path": "/mloscratch/homes/navasard/qwen3_06b_base",
         "dtype": "bfloat16",
-        "init_from_scratch": true
+        "init_from_scratch": true,
+        "hidden_size": 1536,
+        "intermediate_size": 6144,
+        "num_attention_heads": 12,
+        "num_key_value_heads": 4
     },
     "data": {
-        "train_path": "/mloscratch/homes/navasard/data/fineweb/tokenized",
+        "train_path": "/mloscratch/homes/navasard/data/fineweb_large/tokenized",
         "val_path": null,
         "max_seq_length": 8192,
         "num_workers": 8
     },
     "training": {
         "output_dir": "./checkpoints",
-        "resume_from_checkpoint": "/mloscratch/homes/navasard/sparse/checkpoints/run_20260517_023855/checkpoint-18000",
-        "force_new_run": true,
+        "resume_from_checkpoint": "/mloscratch/homes/navasard/sparse/checkpoints/run_20260605_220251/checkpoint-21000",
+        "force_new_run": false,
         "num_epochs": 1,
-        "max_steps": 20005,
-        "per_device_batch_size": 3,
-        "gradient_accumulation_steps": 8,
+        "max_steps": null,
+        "per_device_batch_size": 2,
+        "gradient_accumulation_steps": 10,
         "learning_rate": 5e-4,
         "weight_decay": 0.01,
-        "warmup_steps": 250,
+        "warmup_steps": 750,
         "lr_scheduler": "cosine",
         "max_grad_norm": 1.0,
         "save_steps": 1000,
         "eval_steps": 250,
-        "eval_batches": 200,
+        "eval_batches": 50,
         "logging_steps": 10,
         "seed": 42,
         "verbose": true,
@@ -38,17 +42,17 @@
     "wandb": {
         "enabled": true,
         "project": "stochastic_sparsity",
-        "name": "dense continued 8k",
-        "tags": ["qwen3", "0.6b", "dense-resume"]
+        "name": "dense continued 10k",
+        "tags": ["qwen3", "1.2b", "dense-resume"]
     },
     "attention": {
         "type": "sparse_stochastic",
         "dense_mode": true,
         "sparse_block_size": 128,
         "sparse_num_random_blocks": 31,
-        "sparse_mask_pool_size": 10,
+        "sparse_mask_pool_size": 10000,
         "sparse_val_dense_compare": false,
         "sparse_layer_indices": null,
-        "sparse_mask_cache_dir": null
+        "sparse_mask_cache_dir": "/mloscratch/homes/navasard/sparse/mask_cache"
     }
 }

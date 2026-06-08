@@ -322,5 +322,50 @@ class TestCompiledCheckpointCompat(unittest.TestCase):
             )
 
 
+class TestResumeOverridesLearningRate(unittest.TestCase):
+    """Resuming with a new config LR should update optimizer and scheduler."""
+
+    def test_optimizer_and_scheduler_use_new_lr(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            model = _dummy_model()
+            old_lr = 5e-4
+            new_lr = 9e-4
+            opt = AdamW(model.parameters(), lr=old_lr)
+            sched = LambdaLR(opt, lr_lambda=lambda step: 1.0)
+
+            ids = torch.randint(0, 256, (1, 8))
+            loss = model(input_ids=ids, labels=ids)["loss"]
+            loss.backward()
+            opt.step()
+            opt.zero_grad()
+            sched.step()
+
+            cfg = _minimal_config(tmp)
+            save_checkpoint(model, opt, sched, step=10, config=cfg, rank=0,
+                            epoch=0, micro_step=0, mask_rng=None)
+
+            model2 = _dummy_model()
+            opt2 = AdamW(model2.parameters(), lr=new_lr)
+            sched2 = LambdaLR(opt2, lr_lambda=lambda step: 1.0)
+            resume_cfg = _minimal_config(tmp)
+            resume_cfg.learning_rate = new_lr
+
+            load_checkpoint(
+                str(Path(tmp) / "checkpoint-10"),
+                model2,
+                opt2,
+                sched2,
+                device=torch.device("cpu"),
+                rank=0,
+                config=resume_cfg,
+            )
+
+            self.assertEqual(opt2.defaults["lr"], new_lr)
+            self.assertEqual(opt2.param_groups[0]["lr"], new_lr)
+            self.assertEqual(opt2.param_groups[0]["initial_lr"], new_lr)
+            self.assertEqual(sched2.base_lrs, [new_lr])
+            self.assertEqual(sched2.get_last_lr(), [new_lr])
+
+
 if __name__ == "__main__":
     unittest.main()

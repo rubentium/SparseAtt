@@ -258,7 +258,9 @@ def load_masks_into_model(model, cache_dir: str, device: str = "cuda") -> int:
             raise FileNotFoundError(
                 f"Expected cached masks at {path} — run build_masks.py first."
             )
-        attn._mask_pool, attn._rt_pool = attn._load_masks(path, _device)
+        mask_pool, rt = attn._load_masks(path, device=_device)
+        attn._mask_pool = mask_pool
+        attn._rt_pool.copy_(rt.to(attn._rt_pool.device, dtype=attn._rt_pool.dtype))
         updated += 1
 
     return updated

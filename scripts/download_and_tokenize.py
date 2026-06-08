@@ -13,7 +13,14 @@ os.environ.setdefault(
 )
 import numpy as np
 import pyarrow.compute as pc
-from datasets import load_dataset, Dataset, concatenate_datasets
+from datasets import (
+    Dataset,
+    concatenate_datasets,
+    get_dataset_config_names,
+    get_dataset_split_names,
+    interleave_datasets,
+    load_dataset,
+)
 from transformers import AutoTokenizer
 
 
@@ -52,15 +59,187 @@ def _pack_shard_worker(args):
     return tmp_path
 
 
+def _load_streaming_config(dataset_name, config_name, requested_split):
+    available_splits = get_dataset_split_names(dataset_name, config_name)
+    if not available_splits:
+        raise RuntimeError(f"No splits found for {dataset_name} config {config_name}")
+
+    if requested_split in available_splits:
+        splits_to_load = [requested_split]
+    else:
+        print(
+            f"Requested split '{requested_split}' is unavailable for {dataset_name}/{config_name}. "
+            f"Falling back to available splits: {available_splits}"
+        )
+        preferred_order = ["train", "auxiliary_train", "validation", "dev", "test"]
+        splits_to_load = [name for name in preferred_order if name in available_splits]
+        splits_to_load.extend(
+            name for name in available_splits if name not in splits_to_load
+        )
+
+    streams = []
+    split_errors = []
+    for split_name in splits_to_load:
+        try:
+            streams.append(
+                load_dataset(
+                    dataset_name,
+                    config_name,
+                    split=split_name,
+                    streaming=True,
+                )
+            )
+        except Exception as split_error:
+            split_errors.append((split_name, split_error))
+
+    if not streams:
+        error_lines = [f"{config_name}:{name}: {error}" for name, error in split_errors]
+        details = "; ".join(error_lines) if error_lines else "no splits could be loaded"
+        raise RuntimeError(f"Failed to stream {dataset_name}/{config_name}: {details}")
+
+    if len(streams) == 1:
+        return streams[0]
+
+    print(
+        f"Interleaving {len(streams)} splits for {dataset_name}/{config_name}: {splits_to_load}"
+    )
+    return interleave_datasets(streams)
+
+
+def load_streaming_dataset_with_fallback(dataset_name, split):
+    try:
+        return load_dataset(dataset_name, split=split, streaming=True)
+    except Exception as primary_error:
+        print(
+            "Vanilla streaming load failed for "
+            f"{dataset_name} ({split}): {primary_error}"
+        )
+
+    fallback_errors = []
+
+    try:
+        configs = get_dataset_config_names(dataset_name)
+    except Exception as config_error:
+        raise RuntimeError(
+            f"Failed to resolve dataset configs for {dataset_name} after vanilla streaming load failed."
+        ) from config_error
+
+    if not configs:
+        raise RuntimeError(
+            f"Vanilla streaming load failed for {dataset_name}, and no dataset configs were found."
+        )
+
+    if "all" in configs:
+        try:
+            print(f"Falling back to config-aware streaming via 'all' for {dataset_name}")
+            return _load_streaming_config(dataset_name, "all", split)
+        except Exception as all_error:
+            fallback_errors.append(("all", all_error))
+    else:
+        streaming_subsets = []
+
+        for config in configs:
+            try:
+                print(f"Initializing stream for subset: {config}")
+                subset_stream = _load_streaming_config(dataset_name, config, split)
+                streaming_subsets.append(subset_stream)
+            except Exception as subset_error:
+                fallback_errors.append((config, subset_error))
+
+        if streaming_subsets:
+            print(f"Interleaving {len(streaming_subsets)} streaming subsets for {dataset_name}")
+            return interleave_datasets(streaming_subsets)
+
+    error_lines = [f"  - {name}: {error}" for name, error in fallback_errors]
+    details = "\n".join(error_lines) if error_lines else "  - no fallback streams were created"
+    raise RuntimeError(
+        f"Failed to stream dataset {dataset_name} for split {split}.\n{details}"
+    )
+
+
 def get_stream_generator(dataset_name, split, num_samples=None):
     """Yields exactly num_samples from the streaming dataset, or all if num_samples is None."""
-    ds = load_dataset(dataset_name, split=split, streaming=True)
+    ds = load_streaming_dataset_with_fallback(dataset_name, split)
     count = 0
     for example in ds:
         if num_samples is not None and count >= num_samples:
             break
         yield example
         count += 1
+
+
+def _stringify_feature_value(value):
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (int, float, bool)):
+        return str(value)
+    if isinstance(value, (list, tuple, dict)):
+        return json.dumps(value, ensure_ascii=False)
+    return str(value)
+
+
+def _serialize_example_text(example):
+    for field_name in ("text", "content", "document", "body"):
+        value = example.get(field_name)
+        if isinstance(value, str) and value.strip():
+            return value
+
+    parts = []
+
+    subject = example.get("subject")
+    if subject:
+        parts.append(f"Subject: {_stringify_feature_value(subject)}")
+
+    question = example.get("question") or example.get("prompt") or example.get("instruction")
+    if question:
+        parts.append(f"Question: {_stringify_feature_value(question)}")
+
+    choices = example.get("choices")
+    if isinstance(choices, (list, tuple)) and choices:
+        choice_lines = [
+            f"{idx}. {_stringify_feature_value(choice)}"
+            for idx, choice in enumerate(choices)
+        ]
+        parts.append("Choices:\n" + "\n".join(choice_lines))
+
+        answer = example.get("answer")
+        if answer is not None:
+            if isinstance(answer, int) and 0 <= answer < len(choices):
+                answer_text = _stringify_feature_value(choices[answer])
+            else:
+                answer_text = _stringify_feature_value(answer)
+            parts.append(f"Answer: {answer_text}")
+
+    if parts:
+        return "\n\n".join(parts)
+
+    fallback_parts = []
+    for key, value in example.items():
+        if value in (None, "", [], {}):
+            continue
+        fallback_parts.append(f"{key}: {_stringify_feature_value(value)}")
+
+    if fallback_parts:
+        return "\n".join(fallback_parts)
+
+    raise RuntimeError(
+        "Could not derive text content from dataset example. "
+        f"Available columns: {sorted(example.keys())}"
+    )
+
+
+def _build_text_batch(batch):
+    if not batch:
+        return []
+
+    field_names = list(batch.keys())
+    batch_size = len(batch[field_names[0]])
+    return [
+        _serialize_example_text({name: batch[name][idx] for name in field_names})
+        for idx in range(batch_size)
+    ]
 
 
 def pack_sequences(tokenized_ds, max_length, num_proc, tmp_dir):
@@ -78,8 +257,28 @@ def pack_sequences(tokenized_ds, max_length, num_proc, tmp_dir):
     """
     global _GLOBAL_DS
 
+    input_ids_column = tokenized_ds.data.column("input_ids")
+    total_tokens = pc.sum(pc.list_value_length(input_ids_column)).as_py()
+    total_full_chunks = total_tokens // max_length
+    min_chunks_per_worker = 8
+
+    if total_full_chunks == 0:
+        raise RuntimeError("No packed chunks produced — dataset may be too small.")
+
+    worker_cap_from_chunk_budget = max(1, total_full_chunks // min_chunks_per_worker)
+    effective_num_proc = max(
+        1,
+        min(num_proc, len(tokenized_ds), total_full_chunks, worker_cap_from_chunk_budget),
+    )
+
     print("--- Packing sequences into fixed-length chunks (parallel) ---")
-    print(f"    Workers: {num_proc}  |  max_length: {max_length}")
+    if effective_num_proc != num_proc:
+        print(
+            f"    Requested {num_proc} workers, reducing to {effective_num_proc} "
+            f"for {total_full_chunks} full chunks "
+            f"(~{min_chunks_per_worker} chunks per worker minimum)"
+        )
+    print(f"    Workers: {effective_num_proc}  |  max_length: {max_length}")
 
     tmp_dir = Path(tmp_dir)
     tmp_dir.mkdir(parents=True, exist_ok=True)
@@ -88,13 +287,13 @@ def pack_sequences(tokenized_ds, max_length, num_proc, tmp_dir):
     _GLOBAL_DS = tokenized_ds
 
     shard_args = [
-        (i, num_proc, max_length, str(tmp_dir / f"shard_{i:05d}"))
-        for i in range(num_proc)
+        (i, effective_num_proc, max_length, str(tmp_dir / f"shard_{i:05d}"))
+        for i in range(effective_num_proc)
     ]
 
     # 'fork' context so workers inherit _GLOBAL_DS without pickling
     ctx = multiprocessing.get_context("fork")
-    with ctx.Pool(processes=num_proc) as pool:
+    with ctx.Pool(processes=effective_num_proc) as pool:
         results = pool.map(_pack_shard_worker, shard_args)
 
     # Filter out shards that were too small to produce any chunks
@@ -119,7 +318,7 @@ def main():
     parser.add_argument("--output", type=str, required=True)
     parser.add_argument("--tokenizer", type=str, default="/mloscratch/homes/navasard/qwen3_06b_base")
     parser.add_argument("--max_length", type=int, default=2048)
-    parser.add_argument("--num_shards", type=int, default=1000, help="Units of 10k rows (only used if --full_dataset is not set)")
+    parser.add_argument("--num_shards", type=int, default=2500, help="Units of 10k rows (only used if --full_dataset is not set)")
     parser.add_argument("--full_dataset", action="store_true", help="Download entire dataset instead of limited shards")
     parser.add_argument("--num_proc", type=int, default=os.cpu_count() - 1)
     args = parser.parse_args()
@@ -153,7 +352,7 @@ def main():
 
     def tokenize_fn(batch):
         return tokenizer(
-            batch["text"],
+            _build_text_batch(batch),
             truncation=False,
             padding=False,
         )

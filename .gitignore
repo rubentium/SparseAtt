@@ -1,6 +1,7 @@
 # Log files
 *.log
 *.out
+*.tsv
 
 # Training artifacts
 checkpoints/
@@ -52,7 +53,10 @@ Thumbs.db
 .ipynb_checkpoints/
 *.ipynb
 
-# Model checkpoints (optional - uncomment if needed)
-# *.pt
-# *.pth
-# *.bin
+# Model checkpoints
+*.pt
+*.pth
+*.bin
+
+# evals
+eval/results/

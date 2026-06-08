@@ -1,4 +1,5 @@
 import argparse
+import contextlib
 import copy
 import json
 import os
@@ -14,7 +15,7 @@ import wandb
 import numpy as np
 from pathlib import Path
 from datetime import datetime
-from typing import List, Optional, Union
+from typing import List, Optional, Sequence, Tuple, Union
 from dataclasses import dataclass, asdict
 from datasets import load_from_disk
 
@@ -81,6 +82,14 @@ class TrainConfig:
     wandb_name: Optional[str] = None
     wandb_tags: Union[list, None] = None
     
+    # Architecture overrides (applied on top of the base model config.json)
+    hidden_size: Optional[int] = None
+    intermediate_size: Optional[int] = None
+    num_attention_heads: Optional[int] = None
+    num_key_value_heads: Optional[int] = None
+    num_hidden_layers: Optional[int] = None
+    head_dim: Optional[int] = None
+
     # Attention mode
     attention_type: str = "dense"
     sparse_block_size: int = 128
@@ -90,6 +99,7 @@ class TrainConfig:
     sparse_layer_indices: Optional[List[int]] = None
     sparse_mask_cache_dir: Optional[str] = None
     dense_mode: bool = False
+    dense_step_intervals: Optional[List[List[int]]] = None
     
     @classmethod
     def from_json(cls, path: str) -> "TrainConfig":
@@ -103,6 +113,12 @@ class TrainConfig:
             config.model_path = data["model"].get("path", config.model_path)
             config.model_dtype = data["model"].get("dtype", config.model_dtype)
             config.init_from_scratch = data["model"].get("init_from_scratch", config.init_from_scratch)
+            config.hidden_size = data["model"].get("hidden_size", config.hidden_size)
+            config.intermediate_size = data["model"].get("intermediate_size", config.intermediate_size)
+            config.num_attention_heads = data["model"].get("num_attention_heads", config.num_attention_heads)
+            config.num_key_value_heads = data["model"].get("num_key_value_heads", config.num_key_value_heads)
+            config.num_hidden_layers = data["model"].get("num_hidden_layers", config.num_hidden_layers)
+            config.head_dim = data["model"].get("head_dim", config.head_dim)
         
         if "data" in data:
             config.train_path = data["data"].get("train_path", config.train_path)
@@ -171,8 +187,92 @@ class TrainConfig:
             "dense_mode",
             data.get("dense_mode", config.dense_mode),
         )
+        config.dense_step_intervals = attention_cfg.get(
+            "dense_step_intervals",
+            attention_cfg.get(
+                "dense_mode_step_intervals",
+                data.get("dense_step_intervals", data.get("dense_mode_step_intervals", config.dense_step_intervals)),
+            ),
+        )
         
         return config
+
+
+def _normalize_dense_step_intervals(
+    raw_intervals: Optional[Sequence[Sequence[int]]],
+) -> List[Tuple[int, int]]:
+    if raw_intervals in (None, []):
+        return []
+    if not isinstance(raw_intervals, Sequence) or isinstance(raw_intervals, (str, bytes)):
+        raise ValueError("dense_step_intervals must be a list of [start, end] pairs")
+
+    normalized: List[Tuple[int, int]] = []
+    for idx, interval in enumerate(raw_intervals):
+        if not isinstance(interval, Sequence) or isinstance(interval, (str, bytes)) or len(interval) != 2:
+            raise ValueError(
+                f"dense_step_intervals[{idx}] must be a [start, end] pair"
+            )
+        start, end = interval
+        if not isinstance(start, int) or not isinstance(end, int):
+            raise ValueError(
+                f"dense_step_intervals[{idx}] must contain integer step indices"
+            )
+        if start < 0 or end < 0:
+            raise ValueError(
+                f"dense_step_intervals[{idx}] must contain non-negative step indices"
+            )
+        if start > end:
+            raise ValueError(
+                f"dense_step_intervals[{idx}] start ({start}) must be <= end ({end})"
+            )
+        normalized.append((start, end))
+
+    normalized.sort(key=lambda pair: pair[0])
+    for idx in range(1, len(normalized)):
+        prev_start, prev_end = normalized[idx - 1]
+        start, end = normalized[idx]
+        if start <= prev_end:
+            raise ValueError(
+                "dense_step_intervals must be non-overlapping when endpoints are inclusive; "
+                f"got [{prev_start}, {prev_end}] and [{start}, {end}]"
+            )
+    return normalized
+
+
+def _step_uses_dense_attention(step: int, dense_step_intervals: Sequence[Tuple[int, int]]) -> bool:
+    if step <= 0:
+        return False
+    return any(start <= step <= end for start, end in dense_step_intervals)
+
+
+def _active_dense_step_interval(
+    step: int,
+    dense_step_intervals: Sequence[Tuple[int, int]],
+) -> Optional[Tuple[int, int]]:
+    if step <= 0:
+        return None
+    for start, end in dense_step_intervals:
+        if start <= step <= end:
+            return start, end
+    return None
+
+
+def _set_model_dense_mode(model, enabled: bool) -> None:
+    base_model = _unwrap_base_model(model)
+    base_model.enable_dense_mode(enabled)
+
+
+def _apply_dense_mode_for_step(
+    model,
+    config: TrainConfig,
+    step: int,
+    dense_step_intervals: Sequence[Tuple[int, int]],
+) -> bool:
+    if config.attention_type != "sparse_stochastic":
+        return False
+    enabled = config.dense_mode or _step_uses_dense_attention(step, dense_step_intervals)
+    _set_model_dense_mode(model, enabled)
+    return enabled
 
 
 class TextDataset(Dataset):
@@ -426,6 +526,8 @@ def evaluate(
     rank: int,
     mask_rng: Optional[np.random.RandomState] = None,
     use_sparse_indices: bool = True,
+    dense_step_intervals: Sequence[Tuple[int, int]] = (),
+    step_for_mode: Optional[int] = None,
 ):
     """Evaluate model on validation set."""
     model.eval()
@@ -433,10 +535,18 @@ def evaluate(
     total_tokens = 0
     num_batches = 0
     
-    # Limit evaluation to eval_batches * gradient_accumulation_steps
-    max_eval_batches = config.eval_batches * config.gradient_accumulation_steps
+    # Divide the target by world_size so the work is distributed evenly
+    world_size = dist.get_world_size() if dist.is_initialized() else 1
+    
+    # Use math.ceil to ensure you don't round down to 0 on small batch settings
+    max_eval_batches = math.ceil(
+        (config.eval_batches * config.gradient_accumulation_steps) / world_size
+    )
     
     autocast_dtype = torch.bfloat16 if config.mixed_precision == "bf16" else torch.float16
+    dense_active = False
+    if step_for_mode is not None:
+        dense_active = _apply_dense_mode_for_step(model, config, step_for_mode, dense_step_intervals)
     
     with torch.no_grad():
         for batch in eval_loader:
@@ -448,7 +558,7 @@ def evaluate(
             labels = batch["labels"].to(device)
             sparse_indices = (
                 _sample_sparse_indices(model, config, mask_rng)
-                if use_sparse_indices
+                if use_sparse_indices and not dense_active
                 else None
             )
             
@@ -487,10 +597,23 @@ def run_validation_step(
     mask_rng: Optional[np.random.RandomState],
     global_step: int,
     dense_eval_model=None,
+    dense_step_intervals: Sequence[Tuple[int, int]] = (),
 ):
-    """Run sparse validation and optional dense compare validation, then log metrics."""
-    eval_loss, eval_perplexity = evaluate(model, val_loader, device, config, rank, mask_rng)
-    print(f"Validation at step {global_step}: Loss = {eval_loss:.4f}, Perplexity = {eval_perplexity:.2f}")
+    """Run validation across all ranks to prevent DDP deadlocks, logging only on rank 0."""
+    active_dense_interval = _active_dense_step_interval(global_step, dense_step_intervals)
+    validation_uses_dense_attention = config.dense_mode or active_dense_interval is not None
+    
+    # CRITICAL: Every GPU must run this so they stay synchronized in the timeline
+    eval_loss, eval_perplexity = evaluate(
+        model,
+        val_loader,
+        device,
+        config,
+        rank,
+        mask_rng,
+        dense_step_intervals=dense_step_intervals,
+        step_for_mode=global_step,
+    )
 
     dense_eval_loss = None
     dense_eval_perplexity = None
@@ -505,30 +628,51 @@ def run_validation_step(
             mask_rng=None,
             use_sparse_indices=False,
         )
-        print(
-            f"Dense validation compare at step {global_step}: "
-            f"Loss = {dense_eval_loss:.4f}, Perplexity = {dense_eval_perplexity:.2f}"
-        )
 
-    log_dict = {
-        "eval/loss": eval_loss,
-        "eval/perplexity": eval_perplexity,
-    }
-    if dense_eval_loss is not None:
-        log_dict.update(
-            {
+    # GATING ONLY THE OUTPUTS: Only rank 0 prints and logs to WandB
+    if rank == 0:
+        print(f"Validation at step {global_step}: Loss = {eval_loss:.4f}, Perplexity = {eval_perplexity:.2f}")
+        
+        log_dict = {
+            "eval/loss": eval_loss,
+            "eval/perplexity": eval_perplexity,
+            "eval/uses_dense_attention": int(validation_uses_dense_attention),
+            "eval/uses_sparse_attention": int(not validation_uses_dense_attention),
+        }
+
+        if active_dense_interval is not None:
+            interval_start, interval_end = active_dense_interval
+            log_dict.update({
+                "eval/dense_interval_active": 1,
+                "eval/dense_interval_start": interval_start,
+                "eval/dense_interval_end": interval_end,
+            })
+        else:
+            log_dict.update({
+                "eval/dense_interval_active": 0,
+                "eval/dense_interval_start": -1,
+                "eval/dense_interval_end": -1,
+            })
+        
+        if dense_eval_model is not None:
+            print(
+                f"Dense validation compare at step {global_step}: "
+                f"Loss = {dense_eval_loss:.4f}, Perplexity = {dense_eval_perplexity:.2f}"
+            )
+            log_dict.update({
                 "eval_dense_compare/loss": dense_eval_loss,
                 "eval_dense_compare/perplexity": dense_eval_perplexity,
-            }
-        )
+            })
 
-    if config.wandb_enabled:
-        wandb.log(log_dict, step=global_step)
+        if config.wandb_enabled:
+            wandb.log(log_dict, step=global_step)
+            
+        return log_dict
+        
+    return None
 
-    return log_dict
 
-
-def load_checkpoint(checkpoint_path: str, model, optimizer, scheduler, device, rank: int):
+def load_checkpoint(checkpoint_path: str, model, optimizer, scheduler, device, rank: int, config: TrainConfig | None = None):
     """Load model checkpoint and training state.
 
     Returns
@@ -570,6 +714,20 @@ def load_checkpoint(checkpoint_path: str, model, optimizer, scheduler, device, r
     training_state = torch.load(training_state_path, map_location=device)
     optimizer.load_state_dict(training_state["optimizer"])
     scheduler.load_state_dict(training_state["scheduler"])
+    # Override both optimizer and scheduler LR state with the current config so
+    # changing `learning_rate` in the JSON actually takes effect on resume.
+    if config is not None:
+        new_lr = config.learning_rate
+        optimizer.defaults["lr"] = new_lr
+        for pg in optimizer.param_groups:
+            pg["lr"] = new_lr
+            pg["initial_lr"] = new_lr
+        if hasattr(scheduler, "base_lrs"):
+            scheduler.base_lrs = [new_lr for _ in scheduler.base_lrs]
+        if hasattr(scheduler, "_last_lr"):
+            scheduler._last_lr = [new_lr for _ in scheduler._last_lr]
+        if is_main_process(rank):
+            print(f"Overriding checkpoint LR with config LR: {new_lr}")
     step = training_state["step"]
     resume_epoch = training_state.get("epoch", 0)
     resume_micro_step = training_state.get("micro_step", 0)
@@ -686,6 +844,16 @@ def train(config: TrainConfig):
         raise ValueError(
             "dense_mode=True requires attention_type='sparse_stochastic' so the sparse layers exist to switch over."
         )
+    dense_step_intervals = _normalize_dense_step_intervals(config.dense_step_intervals)
+    config.dense_step_intervals = [list(interval) for interval in dense_step_intervals] or None
+    if dense_step_intervals and config.attention_type != "sparse_stochastic":
+        raise ValueError(
+            "dense_step_intervals requires attention_type='sparse_stochastic'."
+        )
+    if dense_step_intervals and config.dense_mode:
+        raise ValueError(
+            "dense_step_intervals cannot be combined with dense_mode=True; use one dense fallback mechanism."
+        )
     
     # Auto-detect latest checkpoint to resume from if not explicitly specified
     if not config.resume_from_checkpoint and not config.force_new_run:
@@ -712,31 +880,16 @@ def train(config: TrainConfig):
             print(f"New run: Checkpoints will be saved to {config.output_dir}")
             Path(config.output_dir).mkdir(parents=True, exist_ok=True)
 
-    # Initialize wandb early so the run ID is persisted before the heavy model
-    # loading begins.  If the process crashes during model loading the run ID
-    # file will already be on disk, allowing the next restart to continue into
-    # the same wandb run.
+    # Persist wandb run ID early (before heavy setup) so if the process crashes
+    # during model/dataset loading, recovery will continue in the same wandb run.
+    # Actual wandb.init() is deferred to just before training loop to ensure
+    # wall-clock timing only measures training time, not setup time.
+    wandb_run_id_path = None
+    prior_wandb_id = None
     if config.wandb_enabled and is_main_process(rank):
         wandb_run_id_path = Path(config.output_dir) / "wandb_run_id.txt"
-        prior_wandb_id = wandb_run_id_path.read_text().strip() if wandb_run_id_path.exists() else None
-        if prior_wandb_id:
-            print(f"Resuming wandb run {prior_wandb_id}")
-            wandb.init(
-                project=config.wandb_project,
-                name=config.wandb_name,
-                tags=config.wandb_tags,
-                config=vars(config),
-                id=prior_wandb_id,
-                resume="must",
-            )
-        else:
-            wandb.init(
-                project=config.wandb_project,
-                name=config.wandb_name,
-                tags=config.wandb_tags,
-                config=vars(config),
-            )
-            wandb_run_id_path.write_text(wandb.run.id)
+        if wandb_run_id_path.exists():
+            prior_wandb_id = wandb_run_id_path.read_text().strip()
 
     if is_main_process(rank):
         print("Running config:")
@@ -762,6 +915,15 @@ def train(config: TrainConfig):
         "sparse_layer_indices": config.sparse_layer_indices,
         "sparse_mask_cache_dir": config.sparse_mask_cache_dir,
     }
+    # Add any architecture overrides specified in the train config
+    arch_override_keys = [
+        "hidden_size", "intermediate_size", "num_attention_heads",
+        "num_key_value_heads", "num_hidden_layers", "head_dim",
+    ]
+    for key in arch_override_keys:
+        val = getattr(config, key, None)
+        if val is not None:
+            attention_overrides[key] = val
     
     # Determine model loading strategy
     if config.resume_from_checkpoint:
@@ -856,6 +1018,10 @@ def train(config: TrainConfig):
                 )
             except Exception as e:
                 print(f"Could not generate detailed summary: {e}")
+            if getattr(model.config, "tie_word_embeddings", False):
+                print(f"  NOTE: torchinfo double-counts tied embed_tokens/lm_head weight "
+                      f"({model.config.vocab_size * model.config.hidden_size:,} params). "
+                      f"True unique parameter count: {total_params:,} ({total_params/1e6:.1f}M)")
         
         print("=" * 80 + "\n")
 
@@ -880,7 +1046,9 @@ def train(config: TrainConfig):
     
     # Wrap with DDP
     if world_size > 1:
-        model = DDP(model, device_ids=[local_rank], output_device=local_rank)
+        # broadcast_buffers=False: _rt_pool is int16 (NCCL unsupported) and is
+        # rebuilt independently per rank each run, so broadcasting it is wrong anyway.
+        model = DDP(model, device_ids=[local_rank], output_device=local_rank, broadcast_buffers=False)
     
     # Create dataset and dataloader
     if is_main_process(rank):
@@ -916,8 +1084,8 @@ def train(config: TrainConfig):
             max_seq_length=config.max_seq_length,
         )
     
-    # Do 80/20 train/val split
-    train_size = int(0.8 * len(full_dataset))
+    # Do 95/5 train/val split
+    train_size = int(0.95 * len(full_dataset))
     val_size = len(full_dataset) - train_size
     
     # Set seed for reproducible split
@@ -1019,7 +1187,8 @@ def train(config: TrainConfig):
             optimizer,
             scheduler,
             device,
-            rank
+            rank,
+            config=config,
         )
         if _rng_state is not None:
             resume_mask_rng_state = _rng_state.get("mask_rng")
@@ -1031,6 +1200,28 @@ def train(config: TrainConfig):
     # Mixed precision
     scaler = torch.amp.GradScaler("cuda") if config.mixed_precision == "fp16" else None
     autocast_dtype = torch.bfloat16 if config.mixed_precision == "bf16" else torch.float16
+    
+    # Initialize wandb just before training to ensure wall-clock timing
+    # only measures actual training time (not mask creation, model loading, etc.)
+    if config.wandb_enabled and is_main_process(rank):
+        if prior_wandb_id:
+            print(f"Resuming wandb run {prior_wandb_id}")
+            wandb.init(
+                project=config.wandb_project,
+                name=config.wandb_name,
+                tags=config.wandb_tags,
+                config=vars(config),
+                id=prior_wandb_id,
+                resume="must",
+            )
+        else:
+            wandb.init(
+                project=config.wandb_project,
+                name=config.wandb_name,
+                tags=config.wandb_tags,
+                config=vars(config),
+            )
+            wandb_run_id_path.write_text(wandb.run.id)
     
     # Training loop
     model.train()
@@ -1056,7 +1247,7 @@ def train(config: TrainConfig):
 
     # On resume, run one validation pass at the restored global_step before any
     # new training work, so the baseline metric is logged at the correct step.
-    if config.resume_from_checkpoint and global_step > 0 and is_main_process(rank):
+    if config.resume_from_checkpoint and global_step > 0:
         run_validation_step(
             model=model,
             val_loader=val_loader,
@@ -1066,7 +1257,10 @@ def train(config: TrainConfig):
             mask_rng=mask_rng,
             global_step=global_step,
             dense_eval_model=dense_eval_model,
+            dense_step_intervals=dense_step_intervals,
         )
+
+    last_dense_interval_mode = None
 
     for epoch in range(config.num_epochs):
         # Skip epochs that were fully completed before the checkpoint.
@@ -1083,11 +1277,24 @@ def train(config: TrainConfig):
             if step < skip_micro_batches:
                 # Fast-forward: advance the DataLoader without training.
                 continue
+            active_step = global_step + 1
+            dense_interval_active = _apply_dense_mode_for_step(
+                model,
+                config,
+                active_step,
+                dense_step_intervals,
+            )
+            if dense_interval_active != last_dense_interval_mode:
+                if is_main_process(rank):
+                    mode_name = "dense" if dense_interval_active else "sparse_stochastic"
+                    source = "dense step interval" if dense_interval_active else "configured sparse attention"
+                    print(f"Switching attention mode for step {active_step}: {mode_name} ({source})")
+                last_dense_interval_mode = dense_interval_active
             # Move batch to device with non-blocking transfer
             input_ids = batch["input_ids"].to(device, non_blocking=True)
             attention_mask = batch["attention_mask"].to(device, non_blocking=True)
             labels = batch["labels"].to(device, non_blocking=True)
-            sparse_indices = _sample_sparse_indices(model, config, mask_rng)
+            sparse_indices = None if dense_interval_active else _sample_sparse_indices(model, config, mask_rng)
             
             # Forward pass with autocast
             with torch.amp.autocast("cuda", dtype=autocast_dtype):
@@ -1099,11 +1306,17 @@ def train(config: TrainConfig):
                 )
                 loss = outputs["loss"] / config.gradient_accumulation_steps
             
-            # Backward pass
-            if scaler is not None:
-                scaler.scale(loss).backward()
-            else:
-                loss.backward()
+            # Backward pass — suppress DDP gradient sync on non-final accumulation steps
+            # (avoids 7/8 wasted all-reduces when gradient_accumulation_steps=8)
+            is_last_accum_step = (step + 1) % config.gradient_accumulation_steps == 0
+            sync_ctx = contextlib.nullcontext() if is_last_accum_step else (
+                model.no_sync() if hasattr(model, "no_sync") else contextlib.nullcontext()
+            )
+            with sync_ctx:
+                if scaler is not None:
+                    scaler.scale(loss).backward()
+                else:
+                    loss.backward()
             
             # Accumulate UNSCALED loss for logging
             total_loss += outputs["loss"].item()
@@ -1165,7 +1378,7 @@ def train(config: TrainConfig):
                     total_loss = 0.0
                 
                 # Evaluation
-                if global_step % config.eval_steps == 0 and is_main_process(rank):
+                if global_step % config.eval_steps == 0:
                     run_validation_step(
                         model=model,
                         val_loader=val_loader,
@@ -1175,6 +1388,7 @@ def train(config: TrainConfig):
                         mask_rng=mask_rng,
                         global_step=global_step,
                         dense_eval_model=dense_eval_model,
+                        dense_step_intervals=dense_step_intervals,
                     )
                 
                 # Save checkpoint
@@ -1200,7 +1414,6 @@ def train(config: TrainConfig):
     )
     
     if config.wandb_enabled and is_main_process(rank):
-        
         wandb.finish()
     
     if world_size > 1:

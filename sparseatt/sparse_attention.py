@@ -140,8 +140,14 @@ class Qwen3SparseStochasticAttention(Qwen3Attention):
         mask_cpu = torch.device("cpu")
         if cache_path is not None and os.path.isfile(cache_path):
             mask_pool, rt = self._load_masks(cache_path, mask_cpu)
-            self._mask_pool = mask_pool
-            self._rt_pool.copy_(rt.to(self._rt_pool.device, dtype=self._rt_pool.dtype))
+            if len(mask_pool) < self.mask_pool_size:
+                # Cached pool is smaller than requested — rebuild.
+                self._mask_pool = self._build_mask_pool(mask_cpu)
+                os.makedirs(mask_cache_dir, exist_ok=True)
+                self.save_masks(cache_path)
+            else:
+                self._mask_pool = mask_pool[: self.mask_pool_size]
+                self._rt_pool.copy_(rt[: self.mask_pool_size].to(self._rt_pool.device, dtype=self._rt_pool.dtype))
         else:
             self._mask_pool = self._build_mask_pool(mask_cpu)
             if cache_path is not None:
