@@ -338,7 +338,7 @@ def main():
     num_hidden_layers = 28
     block_size = 128
     seq_len = 1024
-    mask_pool_size = 1000
+    mask_pool_size = 10000
     num_random_blocks = 1
     sparse_layer_indices: Optional[List[int]] = None
 
