@@ -277,7 +277,7 @@ class Qwen3SparseStochasticAttention(Qwen3Attention):
                 value_states,
                 attn_mask=attention_mask,
                 dropout_p=self.attention_dropout if self.training else 0.0,
-                is_causal=attention_mask is None,
+                is_causal=True
             )
         else:
             if seq_len != self.seq_len:

@@ -170,7 +170,7 @@ class Qwen3Attention(nn.Module):
             value_states, 
             attn_mask=attention_mask, 
             dropout_p=self.attention_dropout if self.training else 0.0,
-            is_causal=True if attention_mask is None else False 
+            is_causal=True
         )
         
         attn_weights = None # SDPA doesn't materialize weights, saving massive memory

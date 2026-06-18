@@ -16,8 +16,8 @@
     },
     "training": {
         "output_dir": "./checkpoints",
-        "resume_from_checkpoint": "/mloscratch/homes/navasard/sparse/checkpoints/run_20260605_220251/checkpoint-21000",
-        "force_new_run": false,
+        "resume_from_checkpoint": "checkpoints/run_20260614_032718/checkpoint-40000",
+        "force_new_run": true,
         "num_epochs": 1,
         "max_steps": null,
         "per_device_batch_size": 2,
@@ -42,7 +42,7 @@
     "wandb": {
         "enabled": true,
         "project": "stochastic_sparsity",
-        "name": "dense continued 10k",
+        "name": "dense continued 40k",
         "tags": ["qwen3", "1.2b", "dense-resume"]
     },
     "attention": {
@@ -50,9 +50,9 @@
         "dense_mode": true,
         "sparse_block_size": 128,
         "sparse_num_random_blocks": 31,
-        "sparse_mask_pool_size": 10000,
+        "sparse_mask_pool_size": 1,
         "sparse_val_dense_compare": false,
         "sparse_layer_indices": null,
-        "sparse_mask_cache_dir": "/mloscratch/homes/navasard/sparse/mask_cache"
+        "sparse_mask_cache_dir": null
     }
 }

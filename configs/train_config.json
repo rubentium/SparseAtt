@@ -16,7 +16,7 @@
     },
     "training": {
         "output_dir": "./checkpoints",
-        "resume_from_checkpoint": null,
+        "resume_from_checkpoint": "checkpoints/run_20260523_215035/checkpoint-40000",
         "force_new_run": true,
         "num_epochs": 1,
         "max_steps": null,
@@ -42,19 +42,19 @@
     "wandb": {
         "enabled": true,
         "project": "stochastic_sparsity",
-        "name": "sparse 85%",
-        "tags": ["qwen3", "1.2b", "sparse"]
+        "name": "sparse 1mask",
+        "tags": ["qwen3", "1.2b", "sparse_stochastic"]
     },
     "attention": {
         "type": "sparse_stochastic",
         "dense_mode": false,
         "sparse_block_size": 128,
-        "sparse_num_random_blocks": 9,
-        "sparse_mask_pool_size": 10000,
+        "sparse_num_random_blocks": 31,
+        "sparse_mask_pool_size": 1,
         "sparse_val_dense_compare": false,
         "dense_step_intervals": null,
         "sparse_layer_indices": null,
-        "sparse_mask_cache_dir": "mask_cache_10"
+        "sparse_mask_cache_dir": null
     }
 
 }
