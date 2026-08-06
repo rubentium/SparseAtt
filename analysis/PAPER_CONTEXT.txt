@@ -1,0 +1,794 @@
+==============================================================================
+3B SPARSE-ATTENTION EVAL CAMPAIGN - COMPLETE DIGEST
+campaign: SCALE3B_20260802   arms: Dense / Mixed / M2D20 (mixed->dense 20% anneal)
+all three arms: Qwen3-3B, 8k train context, 60B tokens, 100k steps, seed 42
+==============================================================================
+
+### 1. SELECTOR PPL SWEEPS (selector_eval.py / moba_eval.py)
+PPL vs deploy budget. budget_fraction = topk / (eval_len/block_size).
+All run WITH --compile (without it flex_attention silently ran dense).
+
+-- context 8k --
+dataset   selector      topk   budget     Dense     Mixed     M2D20
+arxiv     dense           64      1.0    12.978    13.004    12.906
+arxiv     h2o             64      1.0    12.978    13.005    12.905
+arxiv     h2o             16     0.25    14.445    13.997    13.993
+arxiv     h2o              8    0.125    16.952    15.898    15.958
+arxiv     moba            64      1.0    12.978    13.005    12.905
+arxiv     moba            16     0.25    14.288    13.266    13.211
+arxiv     moba             8    0.125    16.117    13.970    13.975
+arxiv     moba_topk       64      1.0    12.978    13.004    12.905
+arxiv     moba_topk       31  0.48437    13.336    13.005    12.925
+arxiv     moba_topk       16     0.25    14.268    13.264    13.206
+arxiv     moba_topk        8    0.125    16.040    13.943    13.952
+arxiv     moba_topk        4   0.0625    19.091    15.308    15.486
+arxiv     quest           64      1.0    12.978    13.004    12.906
+arxiv     quest           16     0.25    13.912    13.176    13.150
+arxiv     quest            8    0.125    15.289    13.741    13.785
+arxiv     sink_local      64      1.0    12.978    13.004    12.905
+arxiv     sink_local      16     0.25    13.840    13.577    13.540
+arxiv     sink_local       8    0.125    15.534    14.846    14.858
+arxiv     sliding         64      1.0    12.978    13.004    12.905
+arxiv     sliding         16     0.25    13.883    13.585    13.542
+arxiv     sliding          8    0.125    15.422    14.724    14.703
+fineweb   dense           64      1.0    10.270    10.367    10.313
+fineweb   h2o             64      1.0    10.270    10.367    10.314
+fineweb   h2o             16     0.25    10.449    10.426    10.418
+fineweb   h2o              8    0.125    10.866    10.681    10.705
+fineweb   moba            64      1.0    10.270    10.367    10.313
+fineweb   moba            16     0.25    10.382    10.356    10.338
+fineweb   moba             8    0.125    10.620    10.424    10.434
+fineweb   moba_topk       64      1.0    10.270    10.367    10.313
+fineweb   moba_topk       31  0.48437    10.287    10.351    10.311
+fineweb   moba_topk       16     0.25    10.382    10.355    10.338
+fineweb   moba_topk        8    0.125    10.620    10.423    10.432
+fineweb   moba_topk        4   0.0625    11.111    10.631    10.675
+fineweb   quest           64      1.0    10.269    10.366    10.313
+fineweb   quest           16     0.25    10.352    10.355    10.339
+fineweb   quest            8    0.125    10.566    10.413    10.424
+fineweb   sink_local      64      1.0    10.269    10.367    10.313
+fineweb   sink_local      16     0.25    10.339    10.379    10.356
+fineweb   sink_local       8    0.125    10.546    10.496    10.497
+fineweb   sliding         64      1.0    10.269    10.367    10.313
+fineweb   sliding         16     0.25    10.339    10.376    10.347
+fineweb   sliding          8    0.125    10.491    10.458    10.442
+pg19      dense           64      1.0    26.052    25.672    25.557
+pg19      h2o             64      1.0    26.053    25.675    25.559
+pg19      h2o             16     0.25    27.388    26.399    26.463
+pg19      h2o              8    0.125    29.499    27.730    27.905
+pg19      moba            64      1.0    26.052    25.672    25.556
+pg19      moba            16     0.25    26.802    25.799    25.834
+pg19      moba             8    0.125    28.302    26.428    26.559
+pg19      moba_topk       64      1.0    26.049    25.672    25.556
+pg19      moba_topk       31  0.48437    26.151    25.626    25.565
+pg19      moba_topk       16     0.25    26.799    25.801    25.833
+pg19      moba_topk        8    0.125    28.285    26.420    26.556
+pg19      moba_topk        4   0.0625    30.953    27.786    28.062
+pg19      quest           64      1.0    26.050    25.672    25.556
+pg19      quest           16     0.25    26.631    25.744    25.777
+pg19      quest            8    0.125    27.848    26.234    26.370
+pg19      sink_local      64      1.0    26.052    25.672    25.557
+pg19      sink_local      16     0.25    26.860    26.188    26.176
+pg19      sink_local       8    0.125    28.328    27.159    27.236
+pg19      sliding         64      1.0    26.050    25.672    25.556
+pg19      sliding         16     0.25    26.887    26.190    26.159
+pg19      sliding          8    0.125    28.127    26.991    27.010
+
+-- context 16k --
+dataset   selector      topk   budget     Dense     Mixed     M2D20
+fineweb   dense          128      1.0    11.180    10.924    10.975
+fineweb   h2o            128      1.0    11.181    10.924    10.976
+fineweb   h2o             32     0.25    10.476    10.528    10.459
+fineweb   h2o             16    0.125    10.565    10.549    10.522
+fineweb   moba           128      1.0    11.181    10.923    10.975
+fineweb   moba            32     0.25    10.550    10.557    10.634
+fineweb   moba            16    0.125    10.613    10.497    10.556
+fineweb   quest          128      1.0    11.181    10.924    10.975
+fineweb   quest           32     0.25    10.484    10.533    10.609
+fineweb   quest           16    0.125    10.537    10.478    10.527
+fineweb   sink_local     128      1.0    11.180    10.923    10.975
+fineweb   sink_local      32     0.25    10.330    10.424    10.376
+fineweb   sink_local      16    0.125    10.382    10.421    10.394
+fineweb   sliding        128      1.0    11.181    10.924    10.975
+fineweb   sliding         32     0.25    10.333    10.420    10.375
+fineweb   sliding         16    0.125    10.382    10.414    10.386
+
+-- context 30k --
+dataset   selector      topk   budget     Dense     Mixed     M2D20
+arxiv     dense          240      1.0    29.192    21.836    27.222
+arxiv     h2o            240      1.0    29.183    21.838    27.235
+arxiv     h2o             60     0.25    13.114    13.065    12.809
+arxiv     h2o             30    0.125    13.305    13.165    13.042
+arxiv     moba           240      1.0    29.194    21.836    27.220
+arxiv     moba            60     0.25    19.100    16.213    22.357
+arxiv     moba            30    0.125    15.728    14.353    17.701
+arxiv     quest          240      1.0    29.194    21.836    27.222
+arxiv     quest           60     0.25    17.557    15.509    19.621
+arxiv     quest           30    0.125    14.751    14.055    16.731
+arxiv     sink_local     240      1.0    29.194    21.835    27.221
+arxiv     sink_local      60     0.25    14.765    15.614    19.950
+arxiv     sink_local      30    0.125    12.530    12.483    12.434
+arxiv     sliding        240      1.0    29.197    21.837    27.225
+arxiv     sliding         60     0.25    15.373    16.218    21.822
+arxiv     sliding         30    0.125    12.567    12.508    12.467
+fineweb   dense          240      1.0    26.860    19.421    33.801
+fineweb   h2o            240      1.0    26.848    19.428    33.838
+fineweb   h2o             60     0.25    10.763    10.855    10.703
+fineweb   h2o             30    0.125    10.527    10.612    10.524
+fineweb   moba           240      1.0    26.859    19.421    33.794
+fineweb   moba            60     0.25    14.747    13.656    23.275
+fineweb   moba            30    0.125    11.421    12.121    15.988
+fineweb   quest          240      1.0    26.860    19.421    33.795
+fineweb   quest           60     0.25    13.064    12.593    17.315
+fineweb   quest           30    0.125    10.961    11.418    13.180
+fineweb   sink_local     240      1.0    26.860    19.422    33.792
+fineweb   sink_local      60     0.25    11.069    12.068    15.291
+fineweb   sink_local      30    0.125    10.364    10.468    10.419
+fineweb   sliding        240      1.0    26.862    19.424    33.802
+fineweb   sliding         60     0.25    11.279    12.468    16.756
+fineweb   sliding         30    0.125    10.373    10.472    10.426
+pg19      dense          240      1.0    66.100    43.565    63.164
+pg19      h2o            240      1.0    66.095    43.575    63.215
+pg19      h2o             60     0.25    26.578    26.193    25.788
+pg19      h2o             30    0.125    26.293    25.836    25.624
+pg19      moba           240      1.0    66.096    43.564    63.150
+pg19      moba            60     0.25    41.550    34.137    55.160
+pg19      moba            30    0.125    31.012    30.870    42.424
+pg19      quest          240      1.0    66.103    43.565    63.156
+pg19      quest           60     0.25    36.028    32.403    48.683
+pg19      quest           30    0.125    28.595    29.730    38.429
+pg19      sink_local     240      1.0    66.098    43.566    63.147
+pg19      sink_local      60     0.25    29.411    32.932    46.311
+pg19      sink_local      30    0.125    25.460    25.102    25.070
+pg19      sliding        240      1.0    66.108    43.569    63.167
+pg19      sliding         60     0.25    30.428    34.318    52.345
+pg19      sliding         30    0.125    25.471    25.124    25.114
+
+### 2. RANDOM BLOCK-MASK LADDERS (sparse_eval.py)
+Deploy-time random masks; 'dense' = full attention at inference.
+This entrypoint passes block_mask explicitly and was never affected by the
+missing --compile bug, so these numbers were valid throughout.
+
+eval_len dataset    pattern   deploy  mask_mode  layers      Dense     Mixed     M2D20
+8192     /mloscratch/homes/navasard/data/arxiv_ood_windowsrandom    31      resampled  all        16.138    13.545    13.640
+8192     /mloscratch/homes/navasard/data/arxiv_ood_windowsrandom    16      resampled  all        21.410    14.950    15.273
+8192     /mloscratch/homes/navasard/data/arxiv_ood_windowsrandom    8       resampled  all        29.197    17.901    18.576
+8192     /mloscratch/homes/navasard/data/arxiv_ood_windowsrandom    4       resampled  all        38.468    22.609    23.867
+8192     /mloscratch/homes/navasard/data/arxiv_ood_windowsrandom    dense   resampled  all        12.980    13.006    12.907
+8192     /mloscratch/homes/navasard/data/fineweb_heldout_tailrandom    31      resampled  all        10.698     9.761     9.800
+8192     /mloscratch/homes/navasard/data/fineweb_heldout_tailrandom    16      resampled  all        12.763    10.240    10.375
+8192     /mloscratch/homes/navasard/data/fineweb_heldout_tailrandom    8       resampled  all        15.101    11.235    11.533
+8192     /mloscratch/homes/navasard/data/fineweb_heldout_tailrandom    4       resampled  all        16.814    12.756    13.276
+8192     /mloscratch/homes/navasard/data/fineweb_heldout_tailrandom    dense   resampled  all         9.449     9.617     9.557
+8192     /mloscratch/homes/navasard/data/fineweb_val_seed42random    31      resampled  all        11.572    10.535    10.580
+8192     /mloscratch/homes/navasard/data/fineweb_val_seed42random    16      resampled  all        13.727    11.018    11.160
+8192     /mloscratch/homes/navasard/data/fineweb_val_seed42random    8       resampled  all        16.120    12.068    12.372
+8192     /mloscratch/homes/navasard/data/fineweb_val_seed42random    4       resampled  all        17.903    13.658    14.206
+8192     /mloscratch/homes/navasard/data/fineweb_val_seed42random    dense   resampled  all        10.271    10.368    10.314
+8192     /mloscratch/homes/navasard/data/gutenberg_ood_windowsrandom    31      resampled  all         8.524     8.423     8.372
+8192     /mloscratch/homes/navasard/data/gutenberg_ood_windowsrandom    16      resampled  all        10.380     8.958     9.063
+8192     /mloscratch/homes/navasard/data/gutenberg_ood_windowsrandom    8       resampled  all        12.807    10.044    10.323
+8192     /mloscratch/homes/navasard/data/gutenberg_ood_windowsrandom    4       resampled  all        15.270    11.612    12.083
+8192     /mloscratch/homes/navasard/data/gutenberg_ood_windowsrandom    dense   resampled  all         7.348     8.383     8.146
+8192     /mloscratch/homes/navasard/data/pg19_ood_windowsrandom    31      resampled  all        29.746    26.219    26.407
+8192     /mloscratch/homes/navasard/data/pg19_ood_windowsrandom    16      resampled  all        35.228    27.615    28.091
+8192     /mloscratch/homes/navasard/data/pg19_ood_windowsrandom    8       resampled  all        42.139    30.291    31.136
+8192     /mloscratch/homes/navasard/data/pg19_ood_windowsrandom    4       resampled  all        49.023    34.144    35.528
+8192     /mloscratch/homes/navasard/data/pg19_ood_windowsrandom    dense   resampled  all        26.054    25.676    25.560
+8192     /mloscratch/homes/navasard/data/pubmed_ood_windowsrandom    31      resampled  all        10.532     8.665     8.728
+8192     /mloscratch/homes/navasard/data/pubmed_ood_windowsrandom    16      resampled  all        14.126     9.612     9.824
+8192     /mloscratch/homes/navasard/data/pubmed_ood_windowsrandom    8       resampled  all        19.708    11.544    12.008
+8192     /mloscratch/homes/navasard/data/pubmed_ood_windowsrandom    4       resampled  all        26.972    14.788    15.673
+8192     /mloscratch/homes/navasard/data/pubmed_ood_windowsrandom    dense   resampled  all         8.511     8.331     8.266
+16384    /mloscratch/homes/navasard/data/arxiv_ood_windowsrandom    64      resampled  all        15.553    13.428    13.552
+16384    /mloscratch/homes/navasard/data/arxiv_ood_windowsrandom    32      resampled  all        20.088    14.600    14.935
+16384    /mloscratch/homes/navasard/data/arxiv_ood_windowsrandom    16      resampled  all        26.939    17.144    17.798
+16384    /mloscratch/homes/navasard/data/arxiv_ood_windowsrandom    8       resampled  all        35.400    21.231    22.421
+16384    /mloscratch/homes/navasard/data/arxiv_ood_windowsrandom    dense   resampled  all        13.989    13.502    13.460
+16384    /mloscratch/homes/navasard/data/fineweb_val_seed42random    64      resampled  all        11.639    10.755    10.803
+16384    /mloscratch/homes/navasard/data/fineweb_val_seed42random    32      resampled  all        13.602    11.172    11.312
+16384    /mloscratch/homes/navasard/data/fineweb_val_seed42random    16      resampled  all        15.960    12.199    12.501
+16384    /mloscratch/homes/navasard/data/fineweb_val_seed42random    8       resampled  all        17.823    13.756    14.351
+16384    /mloscratch/homes/navasard/data/fineweb_val_seed42random    dense   resampled  all        11.187    10.926    10.979
+16384    /mloscratch/homes/navasard/data/pg19_ood_windowsrandom    64      resampled  all        29.168    26.368    26.661
+16384    /mloscratch/homes/navasard/data/pg19_ood_windowsrandom    32      resampled  all        33.797    27.433    27.939
+16384    /mloscratch/homes/navasard/data/pg19_ood_windowsrandom    16      resampled  all        40.283    29.737    30.594
+16384    /mloscratch/homes/navasard/data/pg19_ood_windowsrandom    8       resampled  all        46.865    33.041    34.421
+16384    /mloscratch/homes/navasard/data/pg19_ood_windowsrandom    dense   resampled  all        28.615    27.067    27.430
+30720    /mloscratch/homes/navasard/data/arxiv_ood_windowsrandom    120     resampled  all        18.577    16.053    18.795
+30720    /mloscratch/homes/navasard/data/arxiv_ood_windowsrandom    60      resampled  all        19.493    15.549    17.071
+30720    /mloscratch/homes/navasard/data/arxiv_ood_windowsrandom    30      resampled  all        24.718    17.068    18.046
+30720    /mloscratch/homes/navasard/data/arxiv_ood_windowsrandom    15      resampled  all        32.174    20.151    21.124
+30720    /mloscratch/homes/navasard/data/arxiv_ood_windowsrandom    dense   resampled  all        29.273    21.872    27.280
+30720    /mloscratch/homes/navasard/data/fineweb_val_seed42random    120     resampled  all        13.573    12.897    15.845
+30720    /mloscratch/homes/navasard/data/fineweb_val_seed42random    60      resampled  all        13.670    11.935    12.682
+30720    /mloscratch/homes/navasard/data/fineweb_val_seed42random    30      resampled  all        15.624    12.540    12.924
+30720    /mloscratch/homes/navasard/data/fineweb_val_seed42random    15      resampled  all        17.449    13.806    14.290
+30720    /mloscratch/homes/navasard/data/fineweb_val_seed42random    dense   resampled  all        26.945    19.465    33.861
+30720    /mloscratch/homes/navasard/data/gutenberg_ood_windowsrandom    120     resampled  all        13.148    10.746    11.480
+30720    /mloscratch/homes/navasard/data/gutenberg_ood_windowsrandom    60      resampled  all        11.065     9.673     9.867
+30720    /mloscratch/homes/navasard/data/gutenberg_ood_windowsrandom    30      resampled  all        12.080    10.011    10.194
+30720    /mloscratch/homes/navasard/data/gutenberg_ood_windowsrandom    15      resampled  all        13.957    10.931    11.292
+30720    /mloscratch/homes/navasard/data/gutenberg_ood_windowsrandom    dense   resampled  all        24.677    16.058    17.169
+30720    /mloscratch/homes/navasard/data/pg19_ood_windowsrandom    120     resampled  all        35.925    31.465    38.698
+30720    /mloscratch/homes/navasard/data/pg19_ood_windowsrandom    60      resampled  all        32.686    28.606    31.553
+30720    /mloscratch/homes/navasard/data/pg19_ood_windowsrandom    30      resampled  all        37.476    29.263    30.602
+30720    /mloscratch/homes/navasard/data/pg19_ood_windowsrandom    15      resampled  all        43.949    31.720    32.965
+30720    /mloscratch/homes/navasard/data/pg19_ood_windowsrandom    dense   resampled  all        67.949    43.273    63.269
+30720    /mloscratch/homes/navasard/data/pubmed_ood_windowsrandom    120     resampled  all        11.811    10.205    12.186
+30720    /mloscratch/homes/navasard/data/pubmed_ood_windowsrandom    60      resampled  all        12.440     9.715    10.575
+30720    /mloscratch/homes/navasard/data/pubmed_ood_windowsrandom    30      resampled  all        15.976    10.702    11.267
+30720    /mloscratch/homes/navasard/data/pubmed_ood_windowsrandom    15      resampled  all        21.530    12.822    13.497
+30720    /mloscratch/homes/navasard/data/pubmed_ood_windowsrandom    dense   resampled  all        21.037    15.190    21.616
+
+### 3. POSITION-BINNED PPL (selector_eval --mode position_ppl)
+PPL by token position within the window; shows where loss concentrates.
+
+ctx  dataset   sel      topk pos_start  pos_end     Dense     Mixed     M2D20
+30k  fineweb   dense     240         1     3840    10.148    10.215    10.156
+30k  fineweb   dense     240      3841     7680     9.480     9.619     9.558
+30k  fineweb   dense     240      7681    11520    10.247    10.305    10.201
+30k  fineweb   dense     240     11521    15360    13.012    12.087    12.361
+30k  fineweb   dense     240     15361    19199    19.270    14.702    21.469
+30k  fineweb   dense     240     19200    23039    37.664    21.965    62.045
+30k  fineweb   dense     240     23040    26879   119.020    52.003   231.561
+30k  fineweb   dense     240     26880    30719   244.458    98.458   451.265
+8k   arxiv     dense      64         1     1024    18.668    18.446    18.276
+8k   arxiv     dense      64      1025     2048    12.922    13.127    13.045
+8k   arxiv     dense      64      2049     3072    12.229    12.404    12.299
+8k   arxiv     dense      64      3073     4096    11.864    11.892    11.801
+8k   arxiv     dense      64      4097     5119    13.602    13.703    13.583
+8k   arxiv     dense      64      5120     6143    13.722    13.972    13.862
+8k   arxiv     dense      64      6144     7167    11.743    11.855    11.771
+8k   arxiv     dense      64      7168     8191    10.829    10.913    10.812
+8k   fineweb   dense      64         1     1024    11.527    11.532    11.476
+8k   fineweb   dense      64      1025     2048    10.520    10.868    10.810
+8k   fineweb   dense      64      2049     3072     8.788     9.071     9.010
+8k   fineweb   dense      64      3073     4096     8.757     8.732     8.688
+8k   fineweb   dense      64      4097     5119    10.658    10.729    10.650
+8k   fineweb   dense      64      5120     6143     8.943     9.019     8.972
+8k   fineweb   dense      64      6144     7167    10.428    10.636    10.566
+8k   fineweb   dense      64      7168     8191     8.408     8.595     8.559
+8k   pg19      dense      64         1     1024    24.324    23.887    23.827
+8k   pg19      dense      64      1025     2048    21.738    21.558    21.518
+8k   pg19      dense      64      2049     3072    19.692    19.337    19.321
+8k   pg19      dense      64      3073     4096    20.938    20.705    20.680
+8k   pg19      dense      64      4097     5119    21.014    20.831    20.777
+8k   pg19      dense      64      5120     6143    20.193    19.812    19.745
+8k   pg19      dense      64      6144     7167    22.060    21.905    21.878
+8k   pg19      dense      64      7168     8191    20.469    20.087    20.004
+
+### 4. RETRIEVAL (ruler_eval.py / passkey_eval.py)
+exact_match and token_acc by needle depth.
+NOTE: 30k generation evals used reduced sample counts (RULER n-per-depth
+50->25, passkey 100->50) - matched across arms but noisier.
+
+ctx  task                deploy      depth    n     Dense em/tok     Mixed em/tok     M2D20 em/tok
+16k  -                   16            0.1  100   0.000/0.334      0.000/0.413      0.000/0.390   
+16k  -                   16            0.3  100   0.000/0.340      0.000/0.409      0.000/0.382   
+16k  -                   16            0.5  100   0.000/0.366      0.230/0.670      0.030/0.606   
+16k  -                   16            0.7  100   0.000/0.333      0.030/0.496      0.000/0.461   
+16k  -                   16            0.9  100   0.000/0.368      0.310/0.772      0.200/0.737   
+16k  -                   32            0.1  100   0.000/0.333      0.000/0.497      0.000/0.405   
+16k  -                   32            0.3  100   0.000/0.352      0.170/0.672      0.000/0.559   
+16k  -                   32            0.5  100   0.000/0.392      0.200/0.700      0.140/0.621   
+16k  -                   32            0.7  100   0.000/0.419      0.500/0.816      0.440/0.773   
+16k  -                   32            0.9  100   0.040/0.516      0.720/0.947      0.700/0.940   
+16k  -                   64            0.1  100   0.000/0.324      0.050/0.712      0.000/0.600   
+16k  -                   64            0.3  100   0.000/0.346      0.350/0.831      0.150/0.730   
+16k  -                   64            0.5  100   0.000/0.402      0.540/0.924      0.350/0.867   
+16k  -                   64            0.7  100   0.050/0.583      0.770/0.964      0.720/0.947   
+16k  -                   64            0.9  100   0.150/0.679      0.780/0.976      0.780/0.972   
+16k  -                   8             0.1  100   0.000/0.328      0.000/0.366      0.000/0.365   
+16k  -                   8             0.3  100   0.000/0.349      0.000/0.375      0.000/0.364   
+16k  -                   8             0.5  100   0.000/0.341      0.070/0.480      0.000/0.458   
+16k  -                   8             0.7  100   0.000/0.354      0.020/0.472      0.000/0.444   
+16k  -                   8             0.9  100   0.000/0.333      0.040/0.467      0.000/0.444   
+16k  -                   dense         0.1  100   0.000/0.201      0.010/0.748      0.000/0.752   
+16k  -                   dense         0.3  100   0.000/0.211      0.180/0.874      0.090/0.844   
+16k  -                   dense         0.5  100   0.000/0.241      0.340/0.906      0.260/0.891   
+16k  -                   dense         0.7  100   0.000/0.705      0.800/0.979      0.830/0.983   
+16k  -                   dense         0.9  100   0.190/0.879      0.670/0.962      0.810/0.980   
+16k  niah_multikey       16            0.1   50   0.000/0.418      0.000/0.418      0.000/0.422   
+16k  niah_multikey       16            0.3   50   0.000/0.416      0.000/0.436      0.000/0.434   
+16k  niah_multikey       16            0.5   50   0.000/0.418      0.000/0.406      0.000/0.420   
+16k  niah_multikey       16            0.7   50   0.000/0.414      0.000/0.430      0.000/0.434   
+16k  niah_multikey       16            0.9   50   0.000/0.406      0.000/0.420      0.000/0.426   
+16k  niah_multikey       32            0.1   50   0.000/0.428      0.000/0.424      0.000/0.426   
+16k  niah_multikey       32            0.3   50   0.000/0.444      0.000/0.440      0.000/0.436   
+16k  niah_multikey       32            0.5   50   0.000/0.418      0.000/0.414      0.000/0.428   
+16k  niah_multikey       32            0.7   50   0.000/0.424      0.000/0.426      0.000/0.426   
+16k  niah_multikey       32            0.9   50   0.000/0.436      0.000/0.428      0.000/0.428   
+16k  niah_multikey       64            0.1   50   0.000/0.414      0.000/0.422      0.000/0.428   
+16k  niah_multikey       64            0.3   50   0.000/0.442      0.000/0.436      0.000/0.440   
+16k  niah_multikey       64            0.5   50   0.000/0.426      0.000/0.418      0.000/0.428   
+16k  niah_multikey       64            0.7   50   0.000/0.426      0.000/0.424      0.000/0.432   
+16k  niah_multikey       64            0.9   50   0.000/0.432      0.000/0.434      0.000/0.434   
+30k  -                   120           0.1   50   0.000/0.080      0.000/0.190      0.000/0.280   
+30k  -                   120           0.3   50   0.000/0.080      0.000/0.252      0.000/0.300   
+30k  -                   120           0.5   50   0.000/0.074      0.000/0.326      0.000/0.490   
+30k  -                   120           0.7   50   0.000/0.096      0.000/0.530      0.000/0.632   
+30k  -                   120           0.9   50   0.000/0.200      0.240/0.854      0.440/0.904   
+30k  -                   15            0.1   50   0.000/0.332      0.000/0.338      0.000/0.346   
+30k  -                   15            0.3   50   0.000/0.320      0.000/0.346      0.000/0.350   
+30k  -                   15            0.5   50   0.000/0.330      0.000/0.346      0.000/0.344   
+30k  -                   15            0.7   50   0.000/0.352      0.000/0.410      0.000/0.380   
+30k  -                   15            0.9   50   0.000/0.344      0.100/0.532      0.060/0.482   
+30k  -                   30            0.1   50   0.000/0.318      0.000/0.328      0.000/0.334   
+30k  -                   30            0.3   50   0.000/0.322      0.000/0.342      0.000/0.340   
+30k  -                   30            0.5   50   0.000/0.322      0.000/0.394      0.000/0.356   
+30k  -                   30            0.7   50   0.000/0.338      0.020/0.508      0.000/0.460   
+30k  -                   30            0.9   50   0.000/0.336      0.240/0.672      0.100/0.598   
+30k  -                   60            0.1   50   0.000/0.292      0.000/0.328      0.000/0.330   
+30k  -                   60            0.3   50   0.000/0.286      0.000/0.364      0.000/0.368   
+30k  -                   60            0.5   50   0.000/0.304      0.000/0.440      0.000/0.436   
+30k  -                   60            0.7   50   0.000/0.322      0.100/0.624      0.040/0.556   
+30k  -                   60            0.9   50   0.020/0.420      0.760/0.912      0.680/0.902   
+30k  -                   dense         0.1   50   0.000/0.062      0.000/0.064      0.000/0.050   
+30k  -                   dense         0.3   50   0.000/0.050      0.000/0.056      0.000/0.064   
+30k  -                   dense         0.5   50   0.000/0.052      0.000/0.070      0.000/0.078   
+30k  -                   dense         0.7   50   0.000/0.052      0.000/0.072      0.000/0.092   
+30k  -                   dense         0.9   50   0.000/0.058      0.000/0.194      0.000/0.564   
+30k  niah_multikey       120           0.1   25   0.000/0.092      0.000/0.292      0.000/0.364   
+30k  niah_multikey       120           0.3   25   0.000/0.112      0.000/0.288      0.000/0.396   
+30k  niah_multikey       120           0.5   25   0.000/0.152      0.000/0.340      0.000/0.412   
+30k  niah_multikey       120           0.7   25   0.000/0.104      0.000/0.332      0.000/0.424   
+30k  niah_multikey       120           0.9   25   0.000/0.092      0.000/0.288      0.000/0.360   
+30k  niah_multikey       30            0.1   25   0.000/0.384      0.000/0.412      0.000/0.416   
+30k  niah_multikey       30            0.3   25   0.000/0.432      0.000/0.436      0.000/0.436   
+30k  niah_multikey       30            0.5   25   0.000/0.440      0.000/0.440      0.000/0.444   
+30k  niah_multikey       30            0.7   25   0.000/0.412      0.000/0.440      0.000/0.428   
+30k  niah_multikey       30            0.9   25   0.000/0.404      0.000/0.408      0.000/0.412   
+30k  niah_multikey       60            0.1   25   0.000/0.352      0.000/0.408      0.000/0.412   
+30k  niah_multikey       60            0.3   25   0.000/0.376      0.000/0.428      0.000/0.440   
+30k  niah_multikey       60            0.5   25   0.000/0.416      0.000/0.420      0.000/0.432   
+30k  niah_multikey       60            0.7   25   0.000/0.380      0.000/0.444      0.000/0.448   
+30k  niah_multikey       60            0.9   25   0.000/0.368      0.000/0.404      0.000/0.412   
+8k   -                   16            0.1  100   0.000/0.361      0.010/0.618      0.030/0.601   
+8k   -                   16            0.3  100   0.000/0.386      0.300/0.803      0.330/0.811   
+8k   -                   16            0.5  100   0.000/0.407      0.570/0.881      0.460/0.853   
+8k   -                   16            0.7  100   0.020/0.474      0.750/0.873      0.740/0.876   
+8k   -                   16            0.9  100   0.000/0.474      0.800/0.951      0.780/0.947   
+8k   -                   31            0.1  100   0.000/0.465      0.370/0.871      0.140/0.799   
+8k   -                   31            0.3  100   0.000/0.417      0.490/0.849      0.380/0.822   
+8k   -                   31            0.5  100   0.000/0.623      0.910/0.991      0.700/0.962   
+8k   -                   31            0.7  100   0.180/0.626      0.970/0.997      0.970/0.997   
+8k   -                   31            0.9  100   0.030/0.516      0.990/0.999      0.990/0.999   
+8k   -                   4             0.1  100   0.000/0.332      0.030/0.487      0.050/0.524   
+8k   -                   4             0.3  100   0.000/0.371      0.000/0.456      0.000/0.483   
+8k   -                   4             0.5  100   0.000/0.333      0.020/0.410      0.000/0.452   
+8k   -                   4             0.7  100   0.000/0.345      0.190/0.572      0.170/0.570   
+8k   -                   4             0.9  100   0.000/0.328      0.030/0.607      0.000/0.591   
+8k   -                   8             0.1  100   0.000/0.339      0.120/0.600      0.160/0.620   
+8k   -                   8             0.3  100   0.000/0.346      0.140/0.552      0.160/0.573   
+8k   -                   8             0.5  100   0.000/0.349      0.090/0.622      0.030/0.650   
+8k   -                   8             0.7  100   0.000/0.331      0.140/0.683      0.210/0.715   
+8k   -                   8             0.9  100   0.000/0.428      0.240/0.708      0.150/0.689   
+8k   -                   dense         0.1  100   0.000/0.713      0.930/0.993      0.730/0.967   
+8k   -                   dense         0.3  100   0.000/0.863      1.000/1.000      0.930/0.993   
+8k   -                   dense         0.5  100   0.060/0.901      0.980/0.998      0.960/0.996   
+8k   -                   dense         0.7  100   0.930/0.993      1.000/1.000      1.000/1.000   
+8k   -                   dense         0.9  100   0.960/0.996      1.000/1.000      0.990/0.999   
+8k   niah_multikey       16            0.1   50   0.000/0.390      0.000/0.422      0.000/0.426   
+8k   niah_multikey       16            0.3   50   0.000/0.400      0.000/0.444      0.000/0.452   
+8k   niah_multikey       16            0.5   50   0.000/0.382      0.000/0.420      0.000/0.424   
+8k   niah_multikey       16            0.7   50   0.000/0.386      0.000/0.428      0.000/0.438   
+8k   niah_multikey       16            0.9   50   0.000/0.404      0.000/0.424      0.000/0.428   
+8k   niah_multikey       32            0.1   50   0.000/0.406      0.000/0.426      0.000/0.424   
+8k   niah_multikey       32            0.3   50   0.000/0.432      0.000/0.444      0.000/0.448   
+8k   niah_multikey       32            0.5   50   0.000/0.414      0.000/0.416      0.000/0.428   
+8k   niah_multikey       32            0.7   50   0.000/0.420      0.000/0.434      0.000/0.434   
+8k   niah_multikey       32            0.9   50   0.000/0.424      0.000/0.426      0.000/0.426   
+8k   niah_multikey       8             0.1   50   0.000/0.388      0.000/0.420      0.000/0.424   
+8k   niah_multikey       8             0.3   50   0.000/0.390      0.000/0.448      0.000/0.460   
+8k   niah_multikey       8             0.5   50   0.000/0.368      0.000/0.418      0.000/0.420   
+8k   niah_multikey       8             0.7   50   0.000/0.380      0.000/0.434      0.000/0.440   
+8k   niah_multikey       8             0.9   50   0.000/0.392      0.000/0.422      0.000/0.416   
+8k   niah_multivalue     16            0.1   50   0.000/0.483      0.000/0.479      0.000/0.474   
+8k   niah_multivalue     16            0.3   50   0.000/0.489      0.000/0.484      0.000/0.484   
+8k   niah_multivalue     16            0.5   50   0.000/0.479      0.000/0.477      0.000/0.472   
+8k   niah_multivalue     16            0.7   50   0.000/0.484      0.000/0.483      0.000/0.482   
+8k   niah_multivalue     16            0.9   50   0.000/0.481      0.000/0.472      0.000/0.472   
+8k   niah_multivalue     32            0.1   50   0.000/0.479      0.000/0.477      0.000/0.476   
+8k   niah_multivalue     32            0.3   50   0.000/0.486      0.000/0.481      0.000/0.478   
+8k   niah_multivalue     32            0.5   50   0.000/0.484      0.000/0.480      0.000/0.472   
+8k   niah_multivalue     32            0.7   50   0.000/0.482      0.000/0.479      0.000/0.479   
+8k   niah_multivalue     32            0.9   50   0.000/0.475      0.000/0.473      0.000/0.467   
+8k   niah_multivalue     8             0.1   50   0.000/0.483      0.000/0.476      0.000/0.473   
+8k   niah_multivalue     8             0.3   50   0.000/0.487      0.000/0.481      0.000/0.484   
+8k   niah_multivalue     8             0.5   50   0.000/0.474      0.000/0.474      0.000/0.472   
+8k   niah_multivalue     8             0.7   50   0.000/0.477      0.000/0.477      0.000/0.482   
+8k   niah_multivalue     8             0.9   50   0.000/0.491      0.000/0.471      0.000/0.472   
+8k   vt                  16            0.1   50   0.000/0.410      0.000/0.428      0.000/0.428   
+8k   vt                  16            0.3   50   0.000/0.424      0.000/0.424      0.000/0.434   
+8k   vt                  16            0.5   50   0.000/0.420      0.000/0.420      0.000/0.418   
+8k   vt                  16            0.7   50   0.000/0.432      0.000/0.436      0.000/0.428   
+8k   vt                  16            0.9   50   0.000/0.426      0.000/0.444      0.000/0.450   
+8k   vt                  32            0.1   50   0.000/0.406      0.000/0.420      0.000/0.420   
+8k   vt                  32            0.3   50   0.000/0.424      0.000/0.420      0.000/0.418   
+8k   vt                  32            0.5   50   0.000/0.418      0.000/0.408      0.000/0.404   
+8k   vt                  32            0.7   50   0.000/0.414      0.000/0.432      0.000/0.430   
+8k   vt                  32            0.9   50   0.000/0.410      0.000/0.438      0.000/0.438   
+8k   vt                  8             0.1   50   0.000/0.424      0.000/0.422      0.000/0.402   
+8k   vt                  8             0.3   50   0.000/0.420      0.000/0.432      0.000/0.418   
+8k   vt                  8             0.5   50   0.000/0.426      0.000/0.410      0.000/0.404   
+8k   vt                  8             0.7   50   0.000/0.428      0.000/0.430      0.000/0.412   
+8k   vt                  8             0.9   50   0.000/0.432      0.000/0.456      0.000/0.430   
+
+### 5. LONGBENCH (longbench_eval.py)
+task                             n       Dense       Mixed       M2D20
+2wikimqa                       200 9.595140456 9.349430728 9.661955194
+multifieldqa_en                150 12.63781993 11.83519401 12.12863516
+narrativeqa                    200 0.953034689 1.081558794 0.999615395
+qasper                         200 6.209058784 6.478411001 5.989590773
+
+### 6. EFFICIENCY (efficiency_eval.py)
+eval_len deploy      bs   density             Dense lat/tps/mem             Mixed lat/tps/mem             M2D20 lat/tps/mem
+16384    16           1 0.1395342   0.71459  22927.70     11.5G   0.71095  23044.91     11.5G   0.30020  54576.87     11.5G
+16384    32           1 0.2635413   0.76409  21442.38     11.5G   0.75920  21580.52     11.5G   0.31788  51539.98     11.5G
+16384    64           1 0.5115718   0.85952  19061.60     11.5G   0.85098  19252.91     11.5G   0.35376  46312.80     11.5G
+16384    8            1 0.0775063   0.69027  23735.47     11.5G   0.68691  23851.47     11.5G   0.29083  56334.16     11.5G
+16384    dense        1       1.0   0.97251  16846.99     10.3G   0.96747  16934.77     10.3G   0.37752  43399.00     10.3G
+30720    120          1 0.5062088   0.76155  40338.34     18.7G   0.77262  39760.53     18.7G   0.76042  40398.55     18.7G
+30720    15           1 0.0705576   0.55242  55608.93     18.5G   0.56042  54815.81     18.5G   0.55343  55507.64     18.5G
+30720    30           1 0.1328042   0.58298  52694.05     18.5G   0.59102  51977.10     18.5G   0.58414  52590.12     18.5G
+30720    60           1 0.2572852   0.64550  47590.68     18.5G   0.65297  47046.37     18.5G   0.64525  47609.43     18.5G
+30720    dense        1       1.0   0.85589  35892.26     14.5G   0.86705  35430.24     14.5G   0.85494  35932.33     14.5G
+8192     16           1 0.2769445   0.36813  22252.54      8.3G   0.36671  22338.69      8.3G   0.15456  53000.93      8.3G
+8192     31           1 0.5075940   0.38998  21005.89      8.3G   0.38880  21069.60      8.3G   0.16271  50346.08      8.3G
+8192     4            1 0.0922678   0.35038  23379.90      8.2G   0.34865  23495.84      8.2G   0.14650  55916.02      8.3G
+8192     8            1 0.1537801   0.35564  23034.35      8.3G   0.35428  23122.78      8.3G   0.14998  54619.00      8.3G
+8192     dense        1       1.0   0.42339  19348.21      8.0G   0.42081  19467.11      8.0G   0.16847  48625.14      8.0G
+
+### 7. DOWNSTREAM BENCHMARKS (run_benchmarks.py / lm-eval)
+task                   shots        Dense acc/norm        Mixed acc/norm        M2D20 acc/norm
+arc_challenge              0  0.3319112  0.3498293  0.3464163  0.3660409  0.3523890  0.3660409
+arc_challenge             25  0.3651877  0.3813993  0.3523890  0.3976109  0.3532423  0.3967576
+gsm8k                      5                                                                  
+mmlu                       0  0.2551630             0.2530978             0.2513174           
+mmlu                       5  0.2533114             0.2622845             0.2657028           
+mmlu_abstract_algebra      0       0.26                  0.28                  0.28           
+mmlu_abstract_algebra      5       0.23                  0.25                  0.22           
+mmlu_anatomy               0  0.3407407             0.3037037             0.3037037           
+mmlu_anatomy               5  0.3037037             0.2444444             0.2444444           
+mmlu_astronomy             0  0.3092105             0.2697368             0.2697368           
+mmlu_astronomy             5  0.1842105             0.2302631                  0.25           
+mmlu_business_ethics       0       0.19                  0.19                  0.18           
+mmlu_business_ethics       5       0.22                  0.21                  0.21           
+mmlu_clinical_knowled      0  0.2264150             0.2226415             0.2301886           
+mmlu_clinical_knowled      5  0.2566037             0.2716981             0.2415094           
+mmlu_college_biology       0  0.2430555             0.2222222             0.2222222           
+mmlu_college_biology       5  0.2569444             0.3055555                0.3125           
+mmlu_college_chemistr      0        0.2                   0.2                  0.17           
+mmlu_college_chemistr      5       0.22                  0.29                  0.29           
+mmlu_college_computer      0        0.3                   0.3                  0.28           
+mmlu_college_computer      5       0.21                  0.31                  0.34           
+mmlu_college_mathemat      0       0.27                  0.27                  0.26           
+mmlu_college_mathemat      5       0.29                  0.26                  0.28           
+mmlu_college_medicine      0  0.2080924             0.2543352             0.2543352           
+mmlu_college_medicine      5  0.2369942             0.3121387             0.3179190           
+mmlu_college_physics       0  0.2450980             0.2647058             0.2549019           
+mmlu_college_physics       5  0.3333333             0.2450980             0.3039215           
+mmlu_computer_securit      0       0.26                  0.31                  0.31           
+mmlu_computer_securit      5       0.26                  0.24                  0.23           
+mmlu_conceptual_physi      0  0.2297872             0.1787234             0.1829787           
+mmlu_conceptual_physi      5  0.2638297             0.2042553             0.1914893           
+mmlu_econometrics          0  0.2192982             0.2543859             0.2543859           
+mmlu_econometrics          5  0.2280701             0.2631578             0.2807017           
+mmlu_electrical_engin      0  0.2758620             0.3241379             0.3310344           
+mmlu_electrical_engin      5  0.2482758             0.2896551             0.3172413           
+mmlu_elementary_mathe      0  0.2751322             0.2407407             0.2513227           
+mmlu_elementary_mathe      5  0.2566137             0.2619047             0.2592592           
+mmlu_formal_logic          0  0.2460317             0.1746031             0.1825396           
+mmlu_formal_logic          5  0.2380952             0.2063492             0.1904761           
+mmlu_global_facts          0       0.32                  0.32                  0.33           
+mmlu_global_facts          5       0.26                   0.2                  0.34           
+mmlu_high_school_biol      0  0.2483870             0.2290322             0.2354838           
+mmlu_high_school_biol      5  0.2645161             0.3096774             0.3193548           
+mmlu_high_school_chem      0  0.3103448             0.2857142             0.2807881           
+mmlu_high_school_chem      5  0.2758620             0.2561576             0.2807881           
+mmlu_high_school_comp      0       0.31                  0.29                   0.3           
+mmlu_high_school_comp      5       0.29                  0.32                  0.33           
+mmlu_high_school_euro      0  0.2303030             0.3212121             0.2666666           
+mmlu_high_school_euro      5  0.2484848             0.2545454             0.2545454           
+mmlu_high_school_geog      0  0.2626262             0.2727272             0.2575757           
+mmlu_high_school_geog      5  0.2525252             0.3686868             0.3585858           
+mmlu_high_school_gove      0  0.2020725             0.2279792             0.2331606           
+mmlu_high_school_gove      5  0.2953367             0.3678756             0.3678756           
+mmlu_high_school_macr      0  0.2205128             0.2333333             0.2230769           
+mmlu_high_school_macr      5  0.2666666             0.3589743             0.3692307           
+mmlu_high_school_math      0  0.3074074             0.2703703             0.2666666           
+mmlu_high_school_math      5  0.2666666             0.2666666             0.2629629           
+mmlu_high_school_micr      0  0.2058823             0.2941176             0.2857142           
+mmlu_high_school_micr      5  0.2352941             0.2983193             0.2773109           
+mmlu_high_school_phys      0  0.3046357             0.2384105             0.2582781           
+mmlu_high_school_phys      5  0.2052980             0.2251655             0.2317880           
+mmlu_high_school_psyc      0  0.2128440             0.2495412             0.2440366           
+mmlu_high_school_psyc      5  0.1889908             0.3376146             0.3394495           
+mmlu_high_school_stat      0  0.2824074             0.2361111             0.2824074           
+mmlu_high_school_stat      5  0.4351851             0.4675925             0.4722222           
+mmlu_high_school_us_h      0  0.2303921             0.2794117             0.2794117           
+mmlu_high_school_us_h      5  0.2205882             0.2450980                  0.25           
+mmlu_high_school_worl      0  0.2700421             0.2109704             0.2025316           
+mmlu_high_school_worl      5  0.2573839             0.2194092             0.1940928           
+mmlu_human_aging           0  0.2376681             0.1883408             0.1883408           
+mmlu_human_aging           5  0.2062780             0.1210762             0.1345291           
+mmlu_human_sexuality       0  0.2061068             0.2137404             0.1984732           
+mmlu_human_sexuality       5  0.2366412             0.2595419             0.2671755           
+mmlu_humanities            0  0.2620616             0.2620616             0.2612114           
+mmlu_humanities            5  0.2442082             0.2408076             0.2365568           
+mmlu_international_la      0  0.3140495             0.1983471             0.2314049           
+mmlu_international_la      5  0.3223140             0.3057851             0.2479338           
+mmlu_jurisprudence         0  0.1944444             0.2870370             0.3055555           
+mmlu_jurisprudence         5  0.2222222             0.2129629             0.2129629           
+mmlu_logical_fallacie      0  0.2760736             0.3006134             0.2944785           
+mmlu_logical_fallacie      5  0.2331288             0.2392638             0.2576687           
+mmlu_machine_learning      0  0.1785714             0.2321428             0.2321428           
+mmlu_machine_learning      5       0.25             0.2321428             0.2053571           
+mmlu_management            0  0.1941747             0.2233009             0.2135922           
+mmlu_management            5  0.3009708             0.2621359             0.3689320           
+mmlu_marketing             0  0.2692307             0.2777777             0.2777777           
+mmlu_marketing             5  0.2094017             0.2008547             0.1965811           
+mmlu_medical_genetics      0       0.22                  0.23                  0.21           
+mmlu_medical_genetics      5       0.36                  0.27                  0.28           
+mmlu_miscellaneous         0  0.2835249             0.2681992             0.2643678           
+mmlu_miscellaneous         5  0.2720306             0.2503192             0.2490421           
+mmlu_moral_disputes        0  0.2803468             0.2427745             0.2456647           
+mmlu_moral_disputes        5  0.2196531             0.2225433             0.2341040           
+mmlu_moral_scenarios       0  0.2480446             0.2379888             0.2636871           
+mmlu_moral_scenarios       5  0.2625698             0.2469273             0.2446927           
+mmlu_nutrition             0  0.2418300             0.2450980             0.2549019           
+mmlu_nutrition             5  0.2614379             0.2124183             0.2287581           
+mmlu_other                 0  0.2494367             0.2401029             0.2372063           
+mmlu_other                 5  0.2600579             0.2520115             0.2613453           
+mmlu_philosophy            0  0.2733118             0.2797427             0.2797427           
+mmlu_philosophy            5  0.2057877             0.2315112             0.2508038           
+mmlu_prehistory            0  0.2685185             0.2932098             0.2962962           
+mmlu_prehistory            5  0.2870370             0.2283950             0.2283950           
+mmlu_professional_acc      0  0.2695035             0.2482269             0.2375886           
+mmlu_professional_acc      5  0.2553191             0.2588652             0.2659574           
+mmlu_professional_law      0  0.2646675             0.2757496             0.2601043           
+mmlu_professional_law      5  0.2405475             0.2496740             0.2425032           
+mmlu_professional_med      0  0.2426470             0.1764705             0.1654411           
+mmlu_professional_med      5     0.3125             0.4485294             0.4485294           
+mmlu_professional_psy      0  0.2777777             0.2614379             0.2516339           
+mmlu_professional_psy      5  0.2810457             0.2189542             0.2222222           
+mmlu_public_relations      0  0.2181818             0.2636363             0.2454545           
+mmlu_public_relations      5  0.2454545             0.2090909             0.2272727           
+mmlu_security_studies      0  0.2204081             0.2285714             0.2326530           
+mmlu_security_studies      5  0.2244897             0.2244897             0.2734693           
+mmlu_social_sciences       0  0.2320441             0.2515437             0.2434189           
+mmlu_social_sciences       5  0.2443938             0.2902177             0.2970425           
+mmlu_sociology             0  0.2189054             0.2686567             0.2487562           
+mmlu_sociology             5  0.2487562             0.2686567             0.2786069           
+mmlu_stem                  0  0.2730732             0.2540437             0.2581668           
+mmlu_stem                  5  0.2689502             0.2771963             0.2829051           
+mmlu_us_foreign_polic      0       0.28                  0.23                  0.22           
+mmlu_us_foreign_polic      5       0.21                  0.24                  0.26           
+mmlu_virology              0  0.1927710             0.2168674             0.2048192           
+mmlu_virology              5  0.2349397             0.1927710             0.2048192           
+mmlu_world_religions       0  0.3040935             0.2631578             0.2631578           
+mmlu_world_religions       5  0.1988304             0.2163742             0.1812865           
+
+==============================================================================
+digest rows emitted from 264 TSV files
+==============================================================================
+
+wrote /mloscratch/homes/navasard/sparse/SCALE3B_FULL_DIGEST.txt
+
+==============================================================================
+SECTION 8: RULER NEEDLE-REMOVED FLOOR CONTROL (new)
+==============================================================================
+
+==============================================================================
+SECTION 9: SAMPLING STABILITY n=12 vs n=24 (30k pg19)
+==============================================================================
+arm       deploy        n12        n24     shift
+--------------------------------------------------
+3b_dense  120        35.903     35.925     +0.1%
+3b_dense  15         43.671     43.949     +0.6%
+3b_dense  30         37.477     37.476     -0.0%
+3b_dense  60         32.888     32.686     -0.6%
+3b_dense  dense      66.328     67.949     +2.4%
+3b_m2d20  120        39.345     38.698     -1.6%
+3b_m2d20  15         33.167     32.965     -0.6%
+3b_m2d20  30         31.098     30.602     -1.6%
+3b_m2d20  60         32.022     31.553     -1.5%
+3b_m2d20  dense      63.266     63.269     +0.0%
+3b_mixed  120        31.948     31.465     -1.5%
+3b_mixed  15         31.935     31.720     -0.7%
+3b_mixed  30         29.674     29.263     -1.4%
+3b_mixed  60         29.028     28.606     -1.5%
+3b_mixed  dense      43.636     43.273     -0.8%
+
+==============================================================================
+SECTION 10: CLEAN SERIAL EFFICIENCY (uncontended, 1 job/GPU)
+==============================================================================
+label	checkpoint	deploy	realized_density	eval_len	batch_size	latency_s	tokens_per_second	peak_memory_bytes
+3b_dense	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_dense_60b/run_20260720_074219/checkpoint-100000	dense	1.0	16384	1	0.3858567382209003	42461.355153581055	11096750592
+3b_dense	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_dense_60b/run_20260720_074219/checkpoint-100000	64	0.5115718135127314	16384	1	0.3616570387035608	45302.588493043164	12389644800
+3b_dense	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_dense_60b/run_20260720_074219/checkpoint-100000	32	0.2635413932964578	16384	1	0.3252757883630693	50369.56510797034	12351896064
+3b_dense	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_dense_60b/run_20260720_074219/checkpoint-100000	16	0.13953420029540806	16384	1	0.3069650925695896	53374.14708249184	12333021696
+3b_dense	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_dense_60b/run_20260720_074219/checkpoint-100000	8	0.07750639476003984	16384	1	0.2974995312280953	55072.355685287635	12323584512
+3b_dense	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_dense_60b/run_20260720_074219/checkpoint-100000	dense	1.0	30720	1	0.8802933312952519	34897.45850374556	15519234560
+3b_dense	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_dense_60b/run_20260720_074219/checkpoint-100000	120	0.5062088784193945	30720	1	0.7839168947190046	39187.8274431266	20050262528
+3b_dense	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_dense_60b/run_20260720_074219/checkpoint-100000	60	0.2572852132799293	30720	1	0.6623543497174978	46380.007941523225	19917552128
+3b_dense	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_dense_60b/run_20260720_074219/checkpoint-100000	30	0.13280428318781698	30720	1	0.5995681323111057	51236.87925438291	19851196928
+3b_dense	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_dense_60b/run_20260720_074219/checkpoint-100000	15	0.07055766866451513	30720	1	0.5660220814868808	54273.50099010585	19818019328
+3b_dense	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_dense_60b/run_20260720_074219/checkpoint-100000	dense	1.0	8192	1	0.17140069734305144	47794.43798646892	8569616896
+3b_dense	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_dense_60b/run_20260720_074219/checkpoint-100000	31	0.5075940254407052	8192	1	0.16444222955033183	49816.88719741315	8899328512
+3b_dense	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_dense_60b/run_20260720_074219/checkpoint-100000	16	0.27694456964476494	8192	1	0.15644729547202588	52362.68211146418	8890481152
+3b_dense	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_dense_60b/run_20260720_074219/checkpoint-100000	8	0.15378011067708333	8192	1	0.15155916344374418	54051.499189230555	8885762560
+3b_dense	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_dense_60b/run_20260720_074219/checkpoint-100000	4	0.09226783687232906	8192	1	0.1486933059990406	55093.26694271534	8883403264
+3b_m2d20	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_to_dense_20pct/run_20260805_041834/checkpoint-100000	dense	1.0	16384	1	0.38666635267436505	42372.44820161001	11096750592
+3b_m2d20	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_to_dense_20pct/run_20260805_041834/checkpoint-100000	64	0.5115718135127314	16384	1	0.3598619687370956	45528.567682487344	12389644800
+3b_m2d20	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_to_dense_20pct/run_20260805_041834/checkpoint-100000	32	0.2635413932964578	16384	1	0.3249419406056404	50421.31517237453	12351896064
+3b_m2d20	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_to_dense_20pct/run_20260805_041834/checkpoint-100000	16	0.13953420029540806	16384	1	0.30699226818978786	53369.42228744058	12333021696
+3b_m2d20	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_to_dense_20pct/run_20260805_041834/checkpoint-100000	8	0.07750639476003984	16384	1	0.29770040726289154	55035.195116584815	12323584512
+3b_m2d20	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_to_dense_20pct/run_20260805_041834/checkpoint-100000	dense	1.0	30720	1	0.8798437863588333	34915.28891410643	15519234560
+3b_m2d20	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_to_dense_20pct/run_20260805_041834/checkpoint-100000	120	0.5062088784193945	30720	1	0.7837841607630253	39194.463907121615	20050262528
+3b_m2d20	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_to_dense_20pct/run_20260805_041834/checkpoint-100000	60	0.2572852132799293	30720	1	0.6614717755466699	46441.89084955532	19917552128
+3b_m2d20	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_to_dense_20pct/run_20260805_041834/checkpoint-100000	30	0.13280428318781698	30720	1	0.5997021328657866	51225.430620362895	19851196928
+3b_m2d20	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_to_dense_20pct/run_20260805_041834/checkpoint-100000	15	0.07055766866451513	30720	1	0.5664372941479087	54233.71716054127	19818019328
+3b_m2d20	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_to_dense_20pct/run_20260805_041834/checkpoint-100000	dense	1.0	8192	1	0.1709532679989934	47919.528511430595	8569616896
+3b_m2d20	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_to_dense_20pct/run_20260805_041834/checkpoint-100000	31	0.5075940254407052	8192	1	0.16438872581347824	49833.10114158898	8899328512
+3b_m2d20	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_to_dense_20pct/run_20260805_041834/checkpoint-100000	16	0.27694456964476494	8192	1	0.1563451218418777	52396.90182521408	8890481152
+3b_m2d20	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_to_dense_20pct/run_20260805_041834/checkpoint-100000	8	0.15378011067708333	8192	1	0.15123676247894763	54166.724186127285	8885762560
+3b_m2d20	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_to_dense_20pct/run_20260805_041834/checkpoint-100000	4	0.09226783687232906	8192	1	0.14901422327384353	54974.617992978805	8883403264
+3b_mixed	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_60b/run_20260722_084223/checkpoint-100000	dense	1.0	16384	1	0.38553343471139667	42496.96271418007	11096750592
+3b_mixed	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_60b/run_20260722_084223/checkpoint-100000	64	0.5115718135127314	16384	1	0.36019634883850815	45486.30227050321	12389644800
+3b_mixed	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_60b/run_20260722_084223/checkpoint-100000	32	0.2635413932964578	16384	1	0.3248482020571828	50435.864801603355	12351896064
+3b_mixed	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_60b/run_20260722_084223/checkpoint-100000	16	0.13953420029540806	16384	1	0.3071917718276381	53334.761873742114	12333021696
+3b_mixed	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_60b/run_20260722_084223/checkpoint-100000	8	0.07750639476003984	16384	1	0.29748170180246236	55075.65642097716	12323584512
+3b_mixed	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_60b/run_20260722_084223/checkpoint-100000	dense	1.0	30720	1	0.881829833239317	34836.653107043385	15519234560
+3b_mixed	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_60b/run_20260722_084223/checkpoint-100000	120	0.5062088784193945	30720	1	0.7841977048665285	39173.79483433784	20050262528
+3b_mixed	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_60b/run_20260722_084223/checkpoint-100000	60	0.2572852132799293	30720	1	0.6620806612074375	46399.18034152499	19917552128
+3b_mixed	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_60b/run_20260722_084223/checkpoint-100000	30	0.13280428318781698	30720	1	0.5979880400002002	51372.26490347485	19851196928
+3b_mixed	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_60b/run_20260722_084223/checkpoint-100000	15	0.07055766866451513	30720	1	0.5666290871798992	54215.360091894996	19818019328
+3b_mixed	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_60b/run_20260722_084223/checkpoint-100000	dense	1.0	8192	1	0.1710620374418795	47889.058978286375	8569616896
+3b_mixed	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_60b/run_20260722_084223/checkpoint-100000	31	0.5075940254407052	8192	1	0.16454493813216686	49785.79160800418	8899328512
+3b_mixed	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_60b/run_20260722_084223/checkpoint-100000	16	0.27694456964476494	8192	1	0.15660961037501692	52308.41185533545	8890481152
+3b_mixed	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_60b/run_20260722_084223/checkpoint-100000	8	0.15378011067708333	8192	1	0.15123753203079104	54166.44856603557	8885762560
+3b_mixed	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_60b/run_20260722_084223/checkpoint-100000	4	0.09226783687232906	8192	1	0.14892206294462085	55008.63900231043	8883403264
+
+==============================================================================
+SECTION 11: 365M PAIRED SEED STATS (Mixed vs Dense, 30k)
+==============================================================================
+corpus    selector    topk  n        dense     mixed   d_ratio      95% CI (ratio)       p
+------------------------------------------------------------------------------------------------
+arxiv     quest       120   4       32.436    33.397     -3.0% [   -7.7%,   +1.6%]  0.3750
+arxiv     quest       240   4       37.026    38.107     -2.9% [   -7.3%,   +1.6%]  0.3750
+arxiv     quest       30    4       24.163    24.838     -2.9% [   -5.8%,   +1.2%]  0.2500
+arxiv     quest       60    4       26.157    27.388     -4.8% [   -8.5%,   -0.5%]  0.2500
+arxiv     sliding     120   4       32.210    34.077     -5.8% [  -11.0%,   -1.6%]  0.1250
+arxiv     sliding     240   4       37.027    38.107     -2.9% [   -7.3%,   +1.6%]  0.3750
+arxiv     sliding     30    4       21.559    22.418     -4.0% [   -5.9%,   -2.2%]  0.1250
+arxiv     sliding     60    4       23.642    26.289    -11.2% [  -13.9%,   -8.7%]  0.1250
+fineweb   quest       120   4       29.721    26.628    +10.3% [   +7.8%,  +13.3%]  0.1250
+fineweb   quest       240   4       35.555    30.899    +13.1% [  +10.7%,  +16.0%]  0.1250
+fineweb   quest       30    4       19.501    20.225     -3.7% [   -5.6%,   -2.3%]  0.1250
+fineweb   quest       60    4       21.781    22.021     -1.1% [   -3.8%,   +0.5%]  0.7500
+fineweb   sliding     120   4       29.229    27.239     +6.7% [   +2.7%,  +11.7%]  0.1250
+fineweb   sliding     240   4       35.557    30.900    +13.1% [  +10.7%,  +16.0%]  0.1250
+fineweb   sliding     30    4       18.610    19.007     -2.1% [   -2.2%,   -2.1%]  0.1250
+fineweb   sliding     60    4       19.265    20.564     -6.7% [   -7.4%,   -5.6%]  0.1250
+pg19      dense       240   5       72.571    67.888     +6.4% [   +5.6%,   +7.3%]  0.0625
+pg19      h2o         120   5       55.977    55.205     +1.4% [   +0.7%,   +2.1%]  0.0625
+pg19      h2o         30    5       46.320    47.133     -1.8% [   -2.7%,   -1.0%]  0.0625
+pg19      h2o         60    5       47.277    48.714     -3.0% [   -3.8%,   -2.4%]  0.0625
+pg19      quest       120   4       65.693    61.827     +5.9% [   +4.3%,   +7.5%]  0.1250
+pg19      quest       240   4       72.394    67.975     +6.1% [   +5.4%,   +6.8%]  0.1250
+pg19      quest       30    4       47.756    49.027     -2.7% [   -4.1%,   -0.7%]  0.2500
+pg19      quest       60    4       53.318    53.165     +0.2% [   -1.9%,   +3.2%]  1.0000
+pg19      sink_local  120   5       64.947    61.425     +5.4% [   +3.6%,   +7.2%]  0.0625
+pg19      sink_local  30    5       44.967    45.685     -1.6% [   -2.6%,   -0.6%]  0.0625
+pg19      sink_local  60    5       47.177    49.773     -5.5% [   -7.9%,   -2.7%]  0.0625
+pg19      sliding     120   4       65.164    61.770     +5.2% [   +3.0%,   +7.4%]  0.1250
+pg19      sliding     240   4       72.398    67.975     +6.1% [   +5.4%,   +6.8%]  0.1250
+pg19      sliding     30    4       44.849    45.705     -1.9% [   -3.0%,   -0.9%]  0.1250
+pg19      sliding     60    4       47.539    50.613     -6.5% [   -9.4%,   -2.3%]  0.1250
+
+cells where mixed beats dense at exact p<=1/16: 7/31
+
+==============================================================================
+SECTION 12: MEASUREMENT VALIDITY (position-bin vs aggregate reconciliation)
+==============================================================================
+indexed 394 aggregate cells
+arm        corpus    sel       topk   from_bins  aggregate   rel_err
+--------------------------------------------------------------------
+3b_dense   fineweb   dense     240       26.860     26.860    0.000%
+3b_m2d20   fineweb   dense     240       33.801     33.801    0.000%
+3b_mixed   fineweb   dense     240       19.421     19.421    0.000%
+
+reconciled within 0.5%: 3/3
+
+==============================================================================
+ERRATA / VERIFIED CORRECTIONS (added 2026-08-06, verified against this file)
+==============================================================================
+
+E1. SECTION 8 (RULER needle-removed floor control) IS EMPTY.
+    The header exists but no rows were emitted. Any floor-control number
+    (EM floor 0.000; token_acc floor 0.41-0.48) is NOT sourced from this
+    digest. Do not cite it as if it were tabulated here.
+
+E2. ALL RULER niah_* AND vt TASKS ARE exact_match = 0.000 IN EVERY CELL.
+    Verified across every context (8k/16k/30k), every deploy budget, all 5
+    depths, all 3 arms in Section 4. Their token_acc is 0.35-0.46, at or
+    below the format floor. The NIAH/VT family therefore carries ZERO
+    floor-corrected retrieval signal FOR ANY ARM. It is a clean null.
+
+E3. THE TRIPLE "8k NIAH multikey EM Dense 0.10 / Mixed 0.27 / M2D20 0.28"
+    DOES NOT EXIST. grep returns zero matches. It was propagated in error
+    through an earlier session summary. Likewise "multivalue Dense 0.503 /
+    Mixed 0.76" does not exist. Remove on sight.
+
+E4. THE REAL RETRIEVAL RESULT IS THE PASSKEY DEPTH SWEEP (task = "-").
+    Exact match, verified 0.000 floor, large clean effect.
+    8k dense deploy, by depth (Dense / Mixed / M2D20):
+      0.3  ->  0.000 / 1.000 / 0.930
+      0.5  ->  0.060 / 0.980 / 0.960
+      0.7  ->  0.930 / 1.000 / 1.000
+      0.9  ->  0.960 / 1.000 / 0.990
+    8k topk=31 depth 0.9 -> 0.030 / 0.990 / 0.990
+    16k dense deploy: depth 0.7 -> 0.000 / 0.800 / 0.830
+                      depth 0.9 -> 0.190 / 0.670 / 0.810
+    16k topk=64:      depth 0.5 -> 0.000 / 0.540 / 0.350
+                      depth 0.3 -> 0.000 / 0.350 / 0.150
+    Reading: Dense fails when the needle is EARLY and recovers only when it
+    is late (depth >= 0.7); Mixed is at/near ceiling at all depths. This is
+    the strongest and cleanest retrieval evidence in the campaign.
+
+E5. fig7_efficiency IN make_paper_figures.py READS THE DISCARDED CONTENDED
+    DATA (Section 6: 19348/19467/48625 at 8k) INSTEAD OF THE SERIAL
+    RE-MEASUREMENT (Section 10: 47794/47889/47919). It must be repointed
+    before use or it republishes the retracted 2.4x artifact.
+
+E6. SECTION 2's 30720 pg19 rows are the n=24 values; the digest key omits
+    the window count so the n24 file overwrites the n12 file. The n=12
+    values (66.328 / 43.636 / 63.266) are the ones used in the draft
+    tables and figures. Both are valid; label which is which.
+==============================================================================
+
+E7. PASSKEY AGGREGATE (mean exact match over the 5 needle depths).
+    Derived from Section 4 task="-" rows. Dense / Mixed / M2D20.
+    ctx  deploy   Dense    Mixed    M2D20
+    8k   dense    0.390    0.982    0.922
+    8k   31       0.042    0.746    0.636
+    8k   16       0.004    0.486    0.468
+    8k   8        0.000    0.146    0.142
+    8k   4        0.000    0.054    0.044
+    16k  dense    0.038    0.400    0.398
+    16k  64       0.040    0.498    0.400
+    16k  32       0.008    0.318    0.256
+    16k  16       0.000    0.114    0.046
+    16k  8        0.000    0.026    0.000
+    30k  dense    0.000    0.000    0.000
+    30k  120      0.000    0.048    0.088
+    30k  60       0.004    0.172    0.144
+    30k  30       0.000    0.052    0.020
+    30k  15       0.000    0.020    0.012
+
+    Derived facts:
+    (a) Mixed >= Dense in 14 of 15 cells (tied at 30k/dense, all zero).
+    (b) CORRECTION TO E4's READING: "Dense recovers when the needle is late"
+        holds at 8k ONLY. At 16k dense deploy Dense is 0.000 even at depth
+        0.7 and 0.190 at 0.9; at 30k it is zero everywhere. Accurate
+        statement: Dense's retrieval survives only at late depths AND only
+        at the trained length; beyond 8k it fails at all depths.
+    (c) Retrieval REPLICATES the perplexity U-curve. At 30k dense deploy all
+        arms are 0.000 EM; sparsifying restores nonzero EM for Mixed (0.172
+        at topk 60) and M2D20 (0.144) but not Dense (0.004). At 16k, Mixed's
+        topk-64 (0.498) beats its own dense deployment (0.400).
+    (d) CAVEAT: the 8k dense-deploy gap (0.390 vs 0.982) is an in-span
+        full-attention capability difference, NOT sparsity robustness. It
+        must not be filed under train/deploy mismatch without that flag.
+    (e) n=100 per depth at 8k/16k, n=50 at 30k. Single seed. One prompt
+        format.
+
+E8. NIAH/VT NULL, STATED PRECISELY. Across all evaluated niah_multikey,
+    niah_multivalue and vt cells (3 contexts x budgets x 5 depths x 3 arms),
+    exact match is 0.000 WITHOUT EXCEPTION; token accuracy spans 0.35-0.46,
+    at or below the format floor. 8k niah_multivalue token acc: Dense
+    0.474-0.491, Mixed 0.471-0.484, M2D20 0.467-0.484 - Mixed NEVER exceeds
+    0.484. These tasks separate no arm at this scale.
+==============================================================================

@@ -4,7 +4,7 @@ set -u
 BASE=/mloscratch/homes/navasard/sparse
 REPO="$BASE/SparseAtt"
 CHECKPOINT="$BASE/checkpoints/l8k1_2b_dense_to_mixed_20pct/run_20260727_214510/checkpoint-50462"
-RUNNER="$REPO/run_adapt_full_eval.py"
+RUNNER="$REPO/scripts/experiments/run_adapt_full_eval.py"
 OUTPUT="$REPO/eval/results/DENSE_TO_MIXED_20PCT_FULL_20260730"
 WATCH_LOG="$BASE/checkpoints/dense_to_mixed_20pct_eval_watcher_20260729.log"
 EVAL_LOG="$BASE/checkpoints/dense_to_mixed_20pct_full_eval_20260730.log"

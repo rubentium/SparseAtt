@@ -49,6 +49,14 @@ RESULTS = Path(
 SEED_RESULTS = Path("/mloscratch/homes/navasard/sparse/SparseAtt/eval/results")
 DEFAULT_OUT = RESULTS / "figures"
 
+# Efficiency is read from SECTION 10 of the evidence base, NOT from
+# results/<arm>/efficiency/*.tsv. Those on-disk TSVs hold the contended
+# measurement that produced the retracted ~2.4x arm speedup; SECTION 10 is the
+# serial re-measurement on an idle GPU. See erratum E1.
+PAPER_CONTEXT = Path(
+    os.environ.get("PAPER_CONTEXT", Path(__file__).with_name("PAPER_CONTEXT.txt"))
+)
+
 ARMS = ["3b_dense", "3b_mixed", "3b_m2d20"]
 ARM_LABEL = {
     "3b_dense": "Dense",
@@ -174,7 +182,6 @@ def fig1_robustness_8k(out: Path):
                             xytext=(4, 2), textcoords="offset points",
                             color=color, fontsize=8.5, fontweight="bold")
         ax.set_xscale("log")
-        ax.invert_xaxis()
         ax.set_title(CORPUS_LABEL.get(corpus, corpus))
         ax.set_xlabel("Realized block density (log, dense $\\rightarrow$ sparse)")
         _style_axis(ax)
@@ -183,6 +190,8 @@ def fig1_robustness_8k(out: Path):
         print("  fig1: no data, skipped")
         return
     axes[0].set_ylabel("Perplexity (lower is better)")
+    # sharex=True propagates inversion to all siblings, so invert exactly once
+    axes[0].invert_xaxis()
     axes[0].legend(frameon=False)
     fig.suptitle(
         "Deployment-budget robustness at 8k: stochastic sparse pretraining "
@@ -605,19 +614,87 @@ def fig6b_ruler_context(out: Path):
 # ----------------------------------------------------------------------- fig 7
 
 
+def _load_serial_efficiency() -> list[dict]:
+    """Parse the SECTION 10 serial-efficiency TSV out of the evidence base.
+
+    Returns [] if the file is unavailable, so the figure is skipped rather than
+    silently falling back to the discarded contended numbers.
+    """
+    if not PAPER_CONTEXT.exists():
+        return []
+    lines = PAPER_CONTEXT.read_text().splitlines()
+    start = None
+    for i, line in enumerate(lines):
+        if line.startswith("SECTION 10:"):
+            start = i
+            break
+    if start is None:
+        return []
+    block = []
+    for line in lines[start + 1:]:
+        if line.startswith("SECTION ") or line.startswith("ERRATA"):
+            break
+        block.append(line)
+    header = None
+    rows = []
+    for line in block:
+        if "\t" not in line:
+            continue
+        parts = line.split("\t")
+        if header is None:
+            if parts[0] == "label":
+                header = parts
+            continue
+        if len(parts) == len(header):
+            rows.append(dict(zip(header, parts)))
+    return rows
+
+
+def _assert_arm_null(rows: list[dict], tol: float = 0.01) -> float:
+    """The arms share architecture and kernels, so throughput must not depend on
+    the arm. Verify that before publishing a figure whose whole point is that
+    null; a violation means we are plotting contended data again.
+    """
+    groups: dict[tuple, dict[str, float]] = {}
+    for r in rows:
+        try:
+            tps = float(r["tokens_per_second"])
+        except (KeyError, ValueError):
+            continue
+        groups.setdefault((r["eval_len"], r["deploy"]), {})[r["label"]] = tps
+    worst = 0.0
+    for key, per_arm in groups.items():
+        if len(per_arm) < 2:
+            continue
+        lo, hi = min(per_arm.values()), max(per_arm.values())
+        spread = (hi - lo) / lo
+        worst = max(worst, spread)
+        if spread > tol:
+            raise AssertionError(
+                f"fig7: arm throughput spread {spread:.1%} at eval_len={key[0]} "
+                f"deploy={key[1]} exceeds {tol:.0%}. This is the signature of the "
+                f"discarded contended measurement. Values: {per_arm}"
+            )
+    return worst
+
+
 def fig7_efficiency(out: Path):
     """Throughput vs realized density. Deliberate null: arms are indistinguishable."""
-    ctxs = ["8k", "16k", "30k"]
+    rows = _load_serial_efficiency()
+    if not rows:
+        print("  fig7: SECTION 10 serial efficiency unavailable, skipped")
+        return
+    worst = _assert_arm_null(rows)
+
+    lens = [("8192", "8k"), ("16384", "16k"), ("30720", "30k")]
     fig, axes = plt.subplots(1, 3, figsize=(13.5, 4.3))
     any_data = False
-    for ax, ctx in zip(axes, ctxs):
+    for ax, (elen, ctx) in zip(axes, lens):
         for arm in ARMS:
-            p = RESULTS / arm / "efficiency" / f"efficiency_{ctx}_{arm}.tsv"
-            if not p.exists():
-                continue
-            rows = read_tsv(p)
             pts = []
             for r in rows:
+                if r["label"] != arm or r["eval_len"] != elen:
+                    continue
                 d = _fnum(r, "realized_density")
                 t = _fnum(r, "tokens_per_second")
                 if d is None or t is None:
@@ -633,6 +710,7 @@ def fig7_efficiency(out: Path):
                     label=ARM_LABEL[arm], alpha=0.85)
         ax.set_xscale("log")
         ax.invert_xaxis()
+        ax.set_ylim(bottom=0)  # floored so the coinciding arm lines read as one
         ax.set_title(f"Context {ctx}")
         ax.set_xlabel("Realized block density")
         _style_axis(ax)
@@ -644,7 +722,7 @@ def fig7_efficiency(out: Path):
     axes[0].legend(frameon=False)
     fig.suptitle(
         "Throughput depends only on deployment density, not on the training arm "
-        "(measured serially on one idle GPU; arms overlap within 0.3%)",
+        f"(serial re-measurement on one idle GPU; arms overlap within {worst:.1%})",
         fontsize=11.5,
     )
     fig.subplots_adjust(top=0.85)
@@ -695,6 +773,314 @@ def fig8_sampling_stability(out: Path):
     finish(fig, ax, out, "fig8_sampling_stability")
 
 
+# --------------------------------------------------------------------------- fig9 passkey
+
+# PAPER_CONTEXT.txt erratum E4: passkey depth sweep, 8k, dense deployment.
+PASSKEY_DEPTH_8K = {
+    "3b_dense": [0.000, 0.060, 0.930, 0.960],
+    "3b_mixed": [1.000, 0.980, 1.000, 1.000],
+    "3b_m2d20": [0.930, 0.960, 1.000, 0.990],
+}
+PASSKEY_DEPTHS = [0.3, 0.5, 0.7, 0.9]
+
+# Erratum E7: mean exact match over the 5 needle depths, by context and budget.
+PASSKEY_AGG = {
+    "8k":  [("dense", 0.390, 0.982, 0.922), ("31", 0.042, 0.746, 0.636),
+            ("16", 0.004, 0.486, 0.468), ("8", 0.000, 0.146, 0.142),
+            ("4", 0.000, 0.054, 0.044)],
+    "16k": [("dense", 0.038, 0.400, 0.398), ("64", 0.040, 0.498, 0.400),
+            ("32", 0.008, 0.318, 0.256), ("16", 0.000, 0.114, 0.046),
+            ("8", 0.000, 0.026, 0.000)],
+    "30k": [("dense", 0.000, 0.000, 0.000), ("120", 0.000, 0.048, 0.088),
+            ("60", 0.004, 0.172, 0.144), ("30", 0.000, 0.052, 0.020),
+            ("15", 0.000, 0.020, 0.012)],
+}
+
+
+def _passkey_win_count():
+    """(strict wins, ties, total) for Mixed >= Dense across the E7 cells."""
+    strict = ties = total = 0
+    for rows in PASSKEY_AGG.values():
+        for _, d, m, _x in rows:
+            total += 1
+            if m > d:
+                strict += 1
+            elif m == d:
+                ties += 1
+    return strict, ties, total
+
+
+def fig9_passkey(out: Path):
+    """Passkey exact match: the real retrieval result (RULER niah/vt are a null).
+
+    Left panel is the 8k depth sweep at full attention -- Dense only retrieves a
+    late needle. The three right panels are the depth-averaged score against the
+    deployment budget, which is where retrieval reproduces the perplexity U-curve:
+    at 30k, Mixed peaks at budget 60 (0.172) while full attention scores 0.000.
+    """
+    strict, ties, total = _passkey_win_count()
+    fig, axes = plt.subplots(1, 4, figsize=(17.0, 4.3))
+
+    ax = axes[0]
+    xs = range(len(PASSKEY_DEPTHS))
+    width = 0.26
+    for ai, arm in enumerate(ARMS):
+        vals = PASSKEY_DEPTH_8K.get(arm)
+        if vals is None:
+            continue
+        color, _ = STYLES[arm]
+        ax.bar([x + (ai - 1) * width for x in xs], vals, width=width,
+               color=color, alpha=0.9, label=ARM_LABEL[arm])
+    ax.axhline(0.0, color="#333333", linewidth=1.0)
+    ax.set_xticks(list(xs))
+    ax.set_xticklabels([f"{d:.1f}" for d in PASSKEY_DEPTHS])
+    ax.set_xlabel("needle depth (fraction into context)")
+    ax.set_ylabel("passkey exact match")
+    ax.set_ylim(0, 1.05)
+    ax.set_title("8k, full attention\nDense finds only a late needle", fontsize=10.5)
+    ax.legend(frameon=False, fontsize=8)
+    _style_axis(ax)
+
+    for pi, ctx in enumerate(("8k", "16k", "30k")):
+        ax = axes[pi + 1]
+        rows = PASSKEY_AGG[ctx]
+        labels = [r[0] for r in rows]
+        xs = range(len(rows))
+        for ai, arm in enumerate(ARMS):
+            vals = [r[1 + ai] for r in rows]
+            color, marker = STYLES[arm]
+            ax.plot(list(xs), vals, marker=marker, color=color,
+                    label=ARM_LABEL[arm], linewidth=1.8, markersize=5)
+        ax.set_xticks(list(xs))
+        ax.set_xticklabels(labels, fontsize=8)
+        ax.set_xlabel("deployment budget (top-k)")
+        ax.set_ylim(0, 1.05)
+        if pi == 0:
+            ax.set_ylabel("mean exact match over 5 depths")
+        title = f"eval {ctx}"
+        if ctx == "30k":
+            title += "\nsparsifying beats full attention"
+        ax.set_title(title, fontsize=10.5)
+        _style_axis(ax)
+    axes[1].legend(frameon=False, fontsize=8)
+
+    fig.suptitle(
+        "Passkey retrieval is the real retrieval result "
+        f"(Mixed \u2265 Dense in {strict + ties} of {total} cells: "
+        f"{strict} strict, {ties} tie). "
+        "All niah_*/vt exact match is a uniform 0.000 null.",
+        fontsize=11.5,
+    )
+    fig.tight_layout()
+    fig.subplots_adjust(top=0.84)
+    finish(fig, axes, out, "fig9_passkey")
+
+
+# --------------------------------------------------------------------------- fig10 G2
+
+# G2 campaign: 365M, train_ctx 8k, eval_len 30720, seed 43, random mask, 12 windows.
+G2_365M_30K = {
+    "arxiv": {"dense": [(None, 36.769), (120, 29.598), (60, 33.665),
+                        (30, 43.019), (15, 56.064)],
+              "mixed": [(None, 40.086), (120, 30.397), (60, 29.837),
+                        (30, 33.340), (15, 39.616)]},
+    "pg19":  {"dense": [(None, 73.462), (120, 54.486), (60, 56.192),
+                        (30, 63.773), (15, 72.870)],
+              "mixed": [(None, 68.125), (120, 53.099), (60, 50.701),
+                        (30, 52.737), (15, 56.682)]},
+}
+
+
+G2_STYLE = {"dense": ("#1f77b4", "o"), "mixed": ("#d62728", "s")}
+G2_LABEL = {"dense": "Dense (365M)", "mixed": "Mixed (365M)"}
+
+
+def fig10_g2_365m_ucurve(out: Path):
+    """365M out-of-span U-curve with the Dense anchor (G2).
+
+    Plotted as ratio to each arm's OWN full-attention score, so the two arms are
+    compared on curve *shape* rather than absolute perplexity. Values below 1.0
+    mean sparsifying beats full attention. Dense's basin is shallower, sits at a
+    looser budget, and it over-sparsifies past its own baseline; Mixed's does not.
+    """
+    corpora = list(G2_365M_30K)
+    fig, axes = plt.subplots(1, len(corpora) + 1,
+                             figsize=(5.0 * (len(corpora) + 1), 4.3))
+    worst = 0.0
+    for ci, corpus in enumerate(corpora):
+        ax = axes[ci]
+        for arm in ("dense", "mixed"):
+            rows = G2_365M_30K[corpus][arm]
+            anchor = rows[0][1]
+            xs = list(range(len(rows)))
+            ys = [rows[i][1] / anchor for i in xs]
+            worst = max(worst, max(ys))
+            color, marker = G2_STYLE[arm]
+            ax.plot(xs, ys, marker=marker, color=color, label=G2_LABEL[arm],
+                    linewidth=1.9, markersize=6)
+        ax.axhline(1.0, color="#333333", linestyle="--", linewidth=1.1)
+        ax.set_xticks(list(range(5)))
+        ax.set_xticklabels(["full"] + [str(r[0])
+                                       for r in G2_365M_30K[corpus]["dense"][1:]])
+        ax.set_xlabel("deployment budget (top-k)")
+        if ci == 0:
+            ax.set_ylabel("perplexity / own full-attention perplexity")
+        ax.set_title(f"{corpus}", fontsize=10.5)
+        _style_axis(ax)
+    axes[0].legend(frameon=False, fontsize=9)
+
+    ax = axes[-1]
+    for corpus in corpora:
+        d = dict(G2_365M_30K[corpus]["dense"])
+        m = dict(G2_365M_30K[corpus]["mixed"])
+        budgets = [120, 60, 30, 15]
+        ys = [d[b] / m[b] for b in budgets]
+        ax.plot(range(len(budgets)), ys, marker="o", linewidth=1.9,
+                markersize=6, label=corpus)
+    ax.axhline(1.0, color="#333333", linestyle="--", linewidth=1.1)
+    ax.set_xticks(range(4))
+    ax.set_xticklabels(["120", "60", "30", "15"])
+    ax.set_xlabel("deployment budget (top-k)")
+    ax.set_ylabel("Dense PPL / Mixed PPL")
+    ax.set_title("Sparse-exposure advantage grows\nas the budget tightens",
+                 fontsize=10.5)
+    ax.legend(frameon=False, fontsize=9)
+    _style_axis(ax)
+
+    fig.suptitle(
+        "365M, train 8k, eval 30,720 (out of span), seed 43, n = 1: the U-curve "
+        f"holds in both arms (Dense over-sparsifies to {worst:.2f}\u00d7 its own "
+        "baseline; Mixed stays below 1.0)",
+        fontsize=11.5,
+    )
+    fig.tight_layout()
+    fig.subplots_adjust(top=0.85)
+    finish(fig, axes, out, "fig10_g2_365m_ucurve")
+
+
+# ---------------------------------------------------------------------- fig 11
+# Cost-quality frontier. Source: PAPER_CONTEXT.txt SECTION 1 (selector PPL sweeps)
+# joined to SECTION 10 (clean serial efficiency). See COST_QUALITY_FRONTIER.md.
+# Throughput is arm-independent to within 0.497%, so a matched budget is an
+# iso-throughput comparison; only the training arm differs.
+
+TPUT = {
+    "8192":  {"dense": 47867.7, "31": 49811.9, "16": 52356.0, "8": 54128.2, "4": 55025.5},
+    "16384": {"dense": 42443.6, "64": 45439.2, "32": 50408.9, "16": 53359.4, "8": 55061.1},
+    "30720": {"dense": 34883.1, "120": 39185.4, "60": 46407.0, "30": 51278.2, "15": 54240.9},
+}
+
+# in-span 8k, selector moba_topk: (topk, tput_key, dense_ppl, mixed_ppl)
+FRONTIER_8K = {
+    "arxiv":   [(64, "dense", 12.978, 13.004), (31, "31", 13.336, 13.005),
+                (16, "16", 14.268, 13.264), (8, "8", 16.040, 13.943),
+                (4, "4", 19.091, 15.308)],
+    "fineweb": [(64, "dense", 10.270, 10.367), (31, "31", 10.287, 10.351),
+                (16, "16", 10.382, 10.355), (8, "8", 10.620, 10.423),
+                (4, "4", 11.111, 10.631)],
+    "pg19":    [(64, "dense", 26.049, 25.672), (31, "31", 26.151, 25.626),
+                (16, "16", 26.799, 25.801), (8, "8", 28.285, 26.420),
+                (4, "4", 30.953, 27.786)],
+}
+
+# out-of-span 30k, selector quest
+FRONTIER_30K = {
+    "arxiv":   [(240, "dense", 29.194, 21.836), (60, "60", 17.557, 15.509),
+                (30, "30", 14.751, 14.055)],
+    "fineweb": [(240, "dense", 26.860, 19.421), (60, "60", 13.064, 12.593),
+                (30, "30", 10.961, 11.418)],
+}
+
+FRONTIER_COLORS = {"arxiv": "#1b6ca8", "fineweb": "#c8553d", "pg19": "#2a9d5c"}
+SHORT_CORPUS = {"arxiv": "arXiv", "fineweb": "FineWeb", "pg19": "PG19"}
+
+# strict Pareto wins (Mixed better quality AND faster than Dense@full) counted
+# across every selector, corpus and context in SECTION 1; see COST_QUALITY_FRONTIER.md
+TOTAL_PARETO_WINS = 34
+
+
+def _frontier_panel(ax, data, eval_len, title, annotate_pareto):
+    """Normalised ppl (vs each corpus's Dense@full) against measured speedup."""
+    tp = TPUT[eval_len]
+    pareto_pts = 0
+    for corpus, rows in data.items():
+        c = FRONTIER_COLORS[corpus]
+        base = rows[0][2]                      # Dense @ full attention
+        xs = [tp[k] / tp["dense"] for _, k, _, _ in rows]
+        ax.plot(xs, [d / base for _, _, d, _ in rows], "o-", color=c, lw=1.8,
+                ms=5, label=f"{corpus} · Dense-trained")
+        ax.plot(xs, [m / base for _, _, _, m in rows], "s--", color=c, lw=1.8,
+                ms=5, alpha=0.75, label=f"{corpus} · Mixed-trained")
+        if annotate_pareto:
+            for (tk, k, _, m) in rows[1:]:
+                if m < base and tp[k] > tp["dense"]:
+                    pareto_pts += 1
+                    ax.plot(tp[k] / tp["dense"], m / base, marker="*", ms=15,
+                            color=c, mec="black", mew=0.7, zorder=5, ls="none")
+    ax.axhline(1.0, color="black", lw=1.1, ls=":")
+    ax.text(0.985, 1.0, "Dense @ full attention", transform=ax.get_yaxis_transform(),
+            ha="right", va="bottom", fontsize=7.5, style="italic")
+    ax.margins(y=0.10)
+    lo, hi = ax.get_ylim()
+    ax.set_ylim(lo, max(hi, 1.06))
+    ax.set_xlabel("speedup vs full attention (measured tok/s)")
+    ax.set_ylabel("perplexity ÷ Dense @ full attention")
+    ax.set_title(title, fontsize=10)
+    _style_axis(ax)
+    ax.legend(fontsize=6.5, loc="upper left", framealpha=0.9)
+    return pareto_pts
+
+
+def fig11_cost_quality(out: Path):
+    """What sparse exposure actually buys: quality per unit throughput."""
+    fig, axes = plt.subplots(1, 3, figsize=(15.5, 4.6))
+
+    n_pareto = _frontier_panel(
+        axes[0], FRONTIER_8K, "8192",
+        "(a) In span (8k) — selector moba_topk\nstars = strictly better AND faster than Dense@full",
+        annotate_pareto=True)
+
+    n_pareto += _frontier_panel(
+        axes[1], FRONTIER_30K, "30720",
+        "(b) Out of span (30k) — selector quest\nlarge wins, but the baseline is far out of span",
+        annotate_pareto=True)
+
+    # ---- panel c: exchange rate, %ppl paid per %throughput gained (in span) ----
+    ax = axes[2]
+    tp = TPUT["8192"]
+    labels, dense_rate, mixed_rate = [], [], []
+    for corpus, rows in FRONTIER_8K.items():
+        d0, m0 = rows[0][2], rows[0][3]
+        for (tk, k, d, m) in rows[1:]:
+            gain = 100.0 * (tp[k] / tp["dense"] - 1.0)
+            labels.append(f"{SHORT_CORPUS[corpus]}\nk={tk}")
+            dense_rate.append(100.0 * (d / d0 - 1.0) / gain)
+            mixed_rate.append(100.0 * (m / m0 - 1.0) / gain)
+    idx = range(len(labels))
+    w = 0.4
+    ax.bar([i - w / 2 for i in idx], dense_rate, w, label="Dense-trained",
+           color="#8a8f98", edgecolor="black", lw=0.4)
+    ax.bar([i + w / 2 for i in idx], mixed_rate, w, label="Mixed-trained",
+           color="#2a9d5c", edgecolor="black", lw=0.4)
+    ax.axhline(0, color="black", lw=0.9)
+    ax.set_xticks(list(idx))
+    ax.set_xticklabels(labels, fontsize=6.5)
+    ax.set_ylabel("% perplexity paid per 1% throughput gained\n(lower is better; <0 = free)")
+    ax.set_title("(c) Exchange rate, in span (8k)\nsparse exposure buys speed 3–6× more cheaply",
+                 fontsize=10)
+    _style_axis(ax)
+    ax.legend(fontsize=7.5)
+
+    fig.suptitle(
+        "Cost–quality frontier, 3B. Throughput is arm-independent to within 0.497%, so matched "
+        "budget = matched speed; only training differs. Stars mark strict Pareto dominance over "
+        f"Dense@full ({n_pareto} for these two selectors; {TOTAL_PARETO_WINS} across all "
+        "selectors, corpora and contexts).",
+        fontsize=9.5, y=1.005)
+    fig.tight_layout()
+    finish(fig, axes, out, "fig11_cost_quality")
+
+
 # --------------------------------------------------------------------------- main
 
 FIGURES = {
@@ -707,6 +1093,9 @@ FIGURES = {
     "fig6b": fig6b_ruler_context,
     "fig7": fig7_efficiency,
     "fig8": fig8_sampling_stability,
+    "fig9": fig9_passkey,
+    "fig10": fig10_g2_365m_ucurve,
+    "fig11": fig11_cost_quality,
 }
 
 

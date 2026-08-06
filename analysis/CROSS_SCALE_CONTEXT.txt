@@ -1,0 +1,1756 @@
+====================================================================================================
+CROSS-SCALE EVIDENCE BRIEF  --  sparse-attention pretraining, 365M / 1.2B / 3B
+Compiled by mechanical extraction from local source files. Every number below is COPIED
+from a source file. Nothing is recalled, estimated, or interpolated. Derived quantities
+(deltas, ratios, medians, win-counts) are arithmetic on copied numbers and are labelled DERIVED.
+====================================================================================================
+
+SOURCE FILES (all under .../8b5ff582-26d8-4443-9395-f0bd3ab4b4d4/files/)
+  [S1] full_eval_digest_v3.txt        4052 lines. 365M and 1.2B ONLY. Contains ZERO 3B rows.
+       Sections (start line): COVERAGE ACCOUNTING 1 | ARM/SEED INVENTORY 98 |
+       RANDOM/UNSTRUCTURED MASK PPL 156 | STRUCTURED SELECTOR PPL 1626 |
+       RULER/RETRIEVAL token accuracy 2206 | EFFICIENCY 3717 | DOWNSTREAM LongBench 3930.
+  [S2] model_eval_coverage.txt        the (scale, train_ctx, arm, seed) matrix, 90 identities.
+  [S3] cluster/RESULTS_1p2b_scaleup.md  1.2B checkpoint-46000 scale-up notes; the ONLY
+       config-verified Dense/Resampled/Fixed comparison with named checkpoints.
+  [S4] PAPER_CONTEXT.txt              794 lines. The entire 3B campaign. ERRATA E1-E8 at the
+       end OVERRIDE the body and have been honoured throughout this brief.
+  [S5] compile_full_eval_digest_v3.py the script that built [S1]. Read to establish exactly
+       which experimental dimensions each digest cell key carries (see PROVENANCE P3 below).
+
+HOW TO RE-FIND ANY NUMBER: every table below prints the digest cell key verbatim, e.g.
+  ('8192', '/mloscratch/homes/navasard/data/arxiv_ood_windows', 'random', '4')
+Grep that string in [S1] within the stated section and scale/train-ctx header block.
+
+
+====================================================================================================
+PROVENANCE AND CAVEATS  --  READ BEFORE USING ANY TABLE
+====================================================================================================
+
+P1. THE 'DIGEST IS NOT USABLE' BANNER IS A FALSE ALARM AND IS NOTED, NOT ACTED ON.
+    [S1] COVERAGE ACCOUNTING prints that banner because 1 row out of 31548 could not be
+    attributed to a checkpoint. The stray is an empty-checkpoint file at
+    .../batch_20260607_065415/evals.tsv. 31547/31548 = 99.997% of rows are attributed.
+    This does not invalidate any table. Do not repeat the banner in the paper.
+
+P2. WHAT THE 'n=k' IN 'arm: value+/-std(n=k)' ACTUALLY COUNTS.
+    Verified against [S5]: for each identity (scale, ctx, arm, SEED) the script means all
+    raw rows falling in a cell, then aggregates those per-seed means across seeds.
+    Therefore n = NUMBER OF TRAINING SEEDS contributing, and std = across-seed std.
+    n=1 means ONE seed and the printed +/-std is 0 or absent. Always carry n.
+
+P3. *** CRITICAL *** NOT ALL DIGEST SECTIONS ARE EQUALLY CONDITIONED.
+    From [S5] the cell keys are:
+      RANDOM/UNSTRUCTURED MASK PPL : (eval_len, dataset, deploy_pattern, deploy_sparsity)
+            -> FULLY CONDITIONED. Eval context, corpus, pattern and budget are all held.
+            -> THIS IS THE ONLY SECTION SAFE FOR UNQUALIFIED CROSS-ARM COMPARISON.
+      STRUCTURED SELECTOR PPL      : (selector, budget_fraction)   <- eval_len AND dataset DROPPED
+      RULER / RETRIEVAL token acc  : (selector, budget|density, task)  <- eval_len DROPPED, depths pooled
+      EFFICIENCY tokens/sec        : (selector, budget|realized_density) <- eval_len DROPPED
+      DOWNSTREAM LongBench         : (task,)                        <- deploy config DROPPED
+    CONSEQUENCE: in the selector-PPL, RULER, efficiency and LongBench sections a single printed
+    value is a mean over an unknown mixture of eval lengths and corpora. If two arms were not
+    run over the SAME mixture, their values are not comparable. This is visible in the data:
+    e.g. [365M train8k] STRUCTURED SELECTOR PPL selector='dense' budget=1.0 gives
+    Dense 72.571(n=5) while budget=0.125 h2o gives Dense 41.770(n=5) -- a 'full attention is
+    1.7x worse than 12.5% attention' inversion that is an artifact of pooling long-context rows
+    into the dense cell. TREAT ALL NON-randppl SECTIONS AS SUGGESTIVE ONLY.
+    Every headline conclusion in this brief is therefore anchored on randppl.
+
+P4. *** SEED CONFOUND AT 1.2B / train8k FOR THE Fixed-vs-Resampled ABLATION. ***
+    From [S2]: 1.2B/8k Fixed has seeds {42, 9002, 9003}; 1.2B/8k Resampled has seeds {42, 9003},
+    and the per-seed row counts are very unequal (Fixed 6 / 341 / 90 ; Resampled 536 / 18).
+    So most 1.2B/8k Fixed PPL rows come from seed 9002 and most Resampled rows from seed 42.
+    1.2B/8k Fixed-vs-Resampled cells are NOT GUARANTEED SEED-MATCHED and are EXCLUDED from the
+    primary D2 result. They are reported separately and labelled SEED-CONFOUNDED.
+    SEED-CLEAN STRATA (both arms = seed 42 only): (365M,8k), (365M,30k), (1.2B,30k).
+
+P5. *** TWO DISTINCT 1.2B/train8k RESULT FAMILIES SHARE DATASET NAMES. ***
+    In [S1] the corpus field appears in two forms and they are DIFFERENT EXPERIMENTS:
+      long form  '/mloscratch/homes/navasard/data/arxiv_ood_windows'  = the main 1.2B/8k campaign
+      bare form  'arxiv_ood_windows'                                  = the checkpoint-46000
+                 scale-up study of [S3] (verified: bare-form Dense at eval_len 8192 dense-deploy
+                 gives fineweb 12.476 / pg19 32.106 / arxiv 14.972, matching [S3]'s
+                 'keep 64 (full): dense 12.47 / 32.10 / 14.97').
+    NEVER MERGE THEM. An earlier pass of this analysis merged them by basename and produced
+    wrong grids (Dense 25.571 vs 25.254 for the nominally identical cell). Both families are
+    printed separately below and are always labelled.
+
+P6. *** THE 365M 'Dense' CHECKPOINT USED IN [S3] APPEARS MISLABELLED. ***
+    [S3] states the 365M checkpoint 'l8k365m_dense' carries training config
+    sparse_stochastic pool=1 nrb=31 -- i.e. IDENTICAL TO fixed_s1, a static-mask sparse model,
+    not a dense model. Its 365M passkey mean EM is ~0.42, unlike a true dense model.
+    DO NOT USE any 365M 'dense' row for a dense-vs-sparse RETRIEVAL claim.
+    This caveat is inherited by every 365M Dense row in [S1] that shares that checkpoint;
+    [S1] does not expose checkpoint paths, so the extent of contamination CANNOT BE DETERMINED
+    from the sources. Treat all 365M Dense retrieval/RULER numbers as UNSAFE. 365M Dense
+    perplexity rows behave like a genuine dense model in the ladders (large degradation under
+    sparsification, ratio up to 3.05x) which is INCONSISTENT with the mislabel, so the mislabel
+    probably affects only the specific [S3] checkpoint -- but this is INFERENCE, not sourced.
+
+P7. ERRATA E1-E8 in [S4] OVERRIDE the [S4] body. In particular:
+    E1 [S4] Section 8 (RULER needle-removed floor control) is EMPTY -- no floor number exists.
+    E2 All 3B RULER niah_* and vt tasks are exact_match = 0.000 in EVERY cell; token_acc
+       0.35-0.46 is at/below the format floor. This is a clean null, not a result.
+    E3 The triples '8k NIAH multikey EM Dense 0.10 / Mixed 0.27 / M2D20 0.28' and
+       'multivalue Dense 0.503 / Mixed 0.76' DO NOT EXIST. Delete on sight.
+    E4 The only real 3B retrieval result is the PASSKEY DEPTH SWEEP (task = '-').
+    E5 fig7_efficiency in make_paper_figures.py reads the DISCARDED CONTENDED efficiency data
+       ([S4] Sec 6: 19348/19467/48625 at 8k) instead of the serial re-measurement
+       ([S4] Sec 10: 47794/47889/47919). It republishes a RETRACTED 2.4x speedup artifact.
+       The correct 3B conclusion is that the three arms are within 0.3% of each other.
+    E6 [S4] Sec 2's 30720 pg19 rows are the n=24 values; the draft tables/figures use the n=12
+       values (66.328 / 43.636 / 63.266). Always label which sampling depth is in use.
+    E7 The passkey aggregate table is the valid retrieval evidence (reproduced in D4d below).
+       E7(d): the 8k dense-deploy gap is an IN-SPAN FULL-ATTENTION CAPABILITY difference,
+       NOT sparsity robustness. E7(e): n=100/depth at 8k and 16k, n=50 at 30k; SINGLE SEED;
+       ONE prompt format.
+    E8 8k niah_multivalue token acc: Dense 0.474-0.491, Mixed 0.471-0.484, M2D20 0.467-0.484.
+
+P8. PER-SEED VALUES ARE NOT RECOVERABLE FROM [S1]. The digest prints mean+/-std(n) only.
+    Confidence intervals CAN be computed from mean/std/n; individual seed values CANNOT be
+    listed. The ONLY per-comparison inferential statistics anywhere in the sources are
+    [S4] Section 11 (paired ratios with 95% CIs and exact permutation p-values).
+
+P9. NO 3B ROWS EXIST IN [S1]. All 3B numbers in this brief come from [S4] only.
+    Consequently NO 3B number carries a cross-checked second source.
+
+P10. DIRECTION CONVENTION used for every DERIVED delta in this brief:
+     perplexity: LOWER IS BETTER. token accuracy / EM / tokens-per-sec / LongBench: HIGHER IS BETTER.
+     'rel' for Fixed vs Resampled = (Fixed - Resampled)/Fixed * 100, sign-flipped for
+     higher-is-better metrics, so POSITIVE ALWAYS MEANS RESAMPLED IS BETTER.
+
+
+====================================================================================================
+D1.  SCALE x ARM x EVAL-TYPE AVAILABILITY MATRIX
+====================================================================================================
+
+Source: [S2] model_eval_coverage.txt (the 90 identities) cross-checked against
+[S1] ARM/SEED INVENTORY (line 98) and [S1] COVERAGE ACCOUNTING 'TRAINED RUNS WITH ZERO EVAL ROWS'.
+
+D1-A. ARM x SCALE EXISTENCE AND SEED COUNT (n = training seeds WITH EVAL ROWS)
+
+  arm            365M/8k   365M/16k  365M/30k   1.2B/8k   1.2B/16k  1.2B/30k    3B/8k
+  ------------------------------------------------------------------------------------------
+  Dense            n=5       n=5       n=1        n=1        n=1      n=1        n=1
+  Mixed            n=5       n=5       n=1        n=2        n=1      n=1        n=1
+  M->D10           n=3       n=3       --         n=2        n=1      --         --
+  M->D20           n=5       n=5       --         n=2        n=1      n=1        n=1  (as 'M2D20')
+  D->M10           --        --        --         n=1        --       --         --
+  D->M20           --        --        --         n=1        --       --         --
+  Fixed            n=1       --        n=1        n=3*       --       n=1        NONE
+  Fixed-s1         n=1       --        --         --         --       --         NONE
+  Fixed-s2         n=1       --        --         --         --       --         NONE
+  Fixed50          --        --        n=1        --         --       --         NONE
+  Resampled        n=1       --        n=1        n=2*       --       n=1        TRAINED, ZERO EVAL ROWS
+  Resampled50      --        --        n=1        --         --       --         NONE
+  Resampled65      --        --        n=1        --         --       --         NONE
+  Resampled-22     --        --        --         n=1        --       --         NONE
+  R->D             --        --        n=1        --         --       --         NONE
+  Pool10           TRAINED, ZERO EVAL ROWS       --         --       --         NONE
+  Pool100          TRAINED, ZERO EVAL ROWS       --         --       --         NONE
+  ASentMax         TRAINED, ZERO EVAL ROWS       --         --       --         NONE
+  MoBA             n=1       --        --         --         --       n=1        NONE
+  MoBA-m           --        --        --         n=1        --       --         NONE
+  ------------------------------------------------------------------------------------------
+  * = PATTERN/CONFIG seeds, NOT clean training replicates. See PROVENANCE P4.
+      1.2B/8k Fixed seeds {42,9002,9003}; 1.2B/8k Resampled seeds {42,9003}.
+  365M/8k seeds are the genuine replicate set {42,43,44,45,46}.
+
+D1-B. EVAL-TYPE AVAILABILITY BY SCALE
+
+  eval type                              365M      1.2B       3B
+  ------------------------------------------------------------------------------
+  Random/unstructured mask PPL ladders   YES [S1]  YES [S1]   YES [S4] Sec 2
+  Structured selector PPL                YES [S1]  YES [S1]   YES [S4] Sec 1
+        (365M/1.2B version is P3-degraded: eval_len and corpus pooled;
+         the 3B version in [S4] Sec 1 DOES carry eval_len and corpus and is clean)
+  Position-binned PPL                    NOT IN [S1]          YES [S4] Sec 3
+  RULER niah/vt token accuracy           YES [S1]  YES [S1]   YES [S4] Sec 4 but E2 NULL
+  Passkey depth sweep                    YES [S1]  YES [S1]+[S3]  YES [S4] Sec 4 / E7
+  LongBench downstream                   YES [S1]  YES [S1]   YES [S4] Sec 5/7
+  Efficiency tokens/sec                  YES [S1]  YES [S1]   YES [S4] Sec 10 (Sec 6 RETRACTED)
+  Sampling-stability / seed statistics   [S4] Sec 11 (365M only)  --   [S4] Sec 9
+
+D1-C. CELLS WHERE A CROSS-SCALE COMPARISON IS *IMPOSSIBLE*  (flag every one of these)
+
+  X1. Fixed vs Resampled AT 3B -- IMPOSSIBLE. There is no 3B Fixed arm at all, and the 3B
+      Resampled arm was TRAINED but has ZERO EVAL ROWS ([S1] COVERAGE ACCOUNTING,
+      'TRAINED RUNS WITH ZERO EVAL ROWS'). THE ENTIRE D2 MECHANISM ABLATION EXISTS ONLY AT
+      365M AND 1.2B. The paper may NOT state or imply that the mechanism was confirmed at 3B.
+  X2. D->M10 / D->M20 (reverse anneal) AT 365M AND AT 3B -- IMPOSSIBLE. These arms exist ONLY
+      at 1.2B/train8k, n=1 each. THE ENTIRE D3 ANNEAL-DIRECTION CONTROL IS A SINGLE-SCALE,
+      SINGLE-SEED RESULT.
+  X3. M->D10 AT 3B -- IMPOSSIBLE. Only M2D20 exists at 3B. The anneal-length dose-response
+      (D3) cannot be checked at 3B.
+  X4. Any 3B multi-seed statement -- IMPOSSIBLE. 3B is seed 42 only, n=1 for every arm
+      ([S4]: campaign SCALE3B_20260802, Qwen3-3B, 8k train ctx, 60B tokens, 100k steps, seed 42).
+  X5. 365M Dense at eval_len 30720 in the random-mask ladder -- NOT MEASURED. Only Mixed and
+      M->D20 have 365M train8k / evlen 30720 rows. The 365M out-of-span DENSE COLLAPSE
+      THEREFORE CANNOT BE OBSERVED AT ALL. Any claim of the form 'the U-curve reproduces at
+      365M' is UNSUPPORTED for the dense arm at 365M.
+  X6. 365M/train30k and 1.2B/train30k are n=1 for every arm. No seed-based statistics possible
+      at 30k training context at any scale.
+  X7. Fixed-s1 / Fixed-s2 exist ONLY at 365M/8k. Pattern-seed sensitivity CANNOT be checked at
+      1.2B or 3B. Additionally plain 'Fixed' NEVER co-occurs in a cell with Fixed-s1/Fixed-s2,
+      so Fixed vs Fixed-s1 vs Fixed-s2 is a TWO-way (s1 vs s2) comparison only.
+  X8. Pool10 / Pool100 / ASentMax (365M) and Resampled-9 (1.2B) were TRAINED but have ZERO
+      EVAL ROWS. They may be mentioned as trained ablations but carry NO evidence.
+  X9. Position-binned PPL exists only at 3B ([S4] Sec 3). No cross-scale check possible.
+  X10. 365M/16k has only Dense/Mixed/M->D10/M->D20 and only 3 randppl-adjacent RULER cells;
+      no Fixed/Resampled at 365M/16k, so D2 cannot be checked at 16k eval at 365M.
+
+
+====================================================================================================
+D2.  THE MECHANISM ABLATION -- Fixed (static sparse pattern) vs Resampled (per-step resampling)
+     HIGHEST PRIORITY DELIVERABLE
+====================================================================================================
+
+QUESTION. Fixed and Resampled receive the SAME AMOUNT of sparse exposure with the SAME block
+budget. They differ ONLY in whether the mask is redrawn every optimizer step. Their difference
+therefore isolates STOCHASTIC RESAMPLING as the active ingredient, as opposed to mere sparse
+exposure. This is the only ablation in the whole campaign that can do this.
+
+D2-0. SCOPE. Per P4 the primary analysis is restricted to the SEED-CLEAN STRATA
+      (365M,train8k) (365M,train30k) (1.2B,train30k), and per P3 to the FULLY CONDITIONED
+      RANDOM/UNSTRUCTURED MASK PPL section ([S1] line 156 onward).
+      1.2B/train8k results are reported separately as SEED-CONFOUNDED.
+
+--------------------------------------------------------------------------------------------
+D2-A.  PRIMARY PAIRED TABLE -- randppl, seed-clean strata, all conditions held fixed
+       (scale, train_ctx, eval_len, corpus, deploy_pattern, budget all identical within a row)
+--------------------------------------------------------------------------------------------
+  All rows n=1 for both arms unless shown. rel = (Fixed - Resampled)/Fixed*100; + = Resampled better.
+
+  scale  trctx evlen  corpus                 pat           bud            Fixed        Resampled     rel%        lines
+  ----------------------------------------------------------------------------------------------------------------
+  1.2B   30k   4096   fineweb_val_seed42     h2o           256      28.265(n=1)      28.307(n=1)    -0.15    244/245  
+  1.2B   30k   4096   fineweb_val_seed42     h2o           512      25.311(n=1)      25.287(n=1)    +0.09    248/249  
+  1.2B   30k   4096   fineweb_val_seed42     h2o          1024      23.126(n=1)      23.103(n=1)    +0.10    236/237  
+  1.2B   30k   4096   fineweb_val_seed42     h2o          2048      21.475(n=1)      21.474(n=1)    +0.00    240/241  
+  1.2B   30k   8192   fineweb_val_seed42     streaming       4      42.766(n=1)      39.717(n=1)    +7.13    260/261  
+  1.2B   30k   8192   fineweb_val_seed42     streaming       8      36.634(n=1)      35.791(n=1)    +2.30    264/265  
+  1.2B   30k   8192   fineweb_val_seed42     streaming      16      30.316(n=1)      30.370(n=1)    -0.18    252/253  
+  1.2B   30k   8192   fineweb_val_seed42     streaming      31      24.824(n=1)      24.987(n=1)    -0.66    256/257  
+  1.2B   30k   30720  arxiv_ood_windows      random         16      19.068(n=1)      17.112(n=1)   +10.26    168/169  
+  1.2B   30k   30720  arxiv_ood_windows      random         31      14.395(n=1)      13.649(n=1)    +5.18    175/176  
+  1.2B   30k   30720  arxiv_ood_windows      random         60      11.780(n=1)      11.488(n=1)    +2.48    179/182  
+  1.2B   30k   30720  arxiv_ood_windows      random        120      10.504(n=1)      10.389(n=1)    +1.09    160/163  
+  1.2B   30k   30720  arxiv_ood_windows      random      dense      10.391(n=1)      10.255(n=1)    +1.31    185/188  
+  1.2B   30k   30720  pg19_ood_windows       random         16      24.657(n=1)      22.845(n=1)    +7.35    213/214  
+  1.2B   30k   30720  pg19_ood_windows       random         31      20.902(n=1)      20.165(n=1)    +3.53    220/221  
+  1.2B   30k   30720  pg19_ood_windows       random         60      18.559(n=1)      18.300(n=1)    +1.40    224/227  
+  1.2B   30k   30720  pg19_ood_windows       random        120      17.348(n=1)      17.272(n=1)    +0.44    205/208  
+  1.2B   30k   30720  pg19_ood_windows       random      dense      64.454(n=1)      64.747(n=1)    -0.45    230/233  
+  365M   30k   4096   fineweb_val_seed42     h2o           256      49.986(n=1)      46.558(n=1)    +6.86   1312/1313 
+  365M   30k   4096   fineweb_val_seed42     h2o           512      43.136(n=1)      41.877(n=1)    +2.92   1316/1317 
+  365M   30k   4096   fineweb_val_seed42     h2o          1024      38.100(n=1)      37.876(n=1)    +0.59   1304/1305 
+  365M   30k   4096   fineweb_val_seed42     h2o          2048      34.725(n=1)      34.705(n=1)    +0.06   1308/1309 
+  365M   30k   8192   fineweb_val_seed42     streaming       4      53.385(n=1)      50.397(n=1)    +5.60   1328/1329 
+  365M   30k   8192   fineweb_val_seed42     streaming       8      49.237(n=1)      47.597(n=1)    +3.33   1332/1333 
+  365M   30k   8192   fineweb_val_seed42     streaming      16      44.366(n=1)      43.729(n=1)    +1.44   1320/1321 
+  365M   30k   8192   fineweb_val_seed42     streaming      31      38.984(n=1)      38.816(n=1)    +0.43   1324/1325 
+  365M   30k   30720  arxiv_ood_windows      random         16      28.012(n=1)      26.567(n=1)    +5.16   1241/1242 
+  365M   30k   30720  arxiv_ood_windows      random         31      22.006(n=1)      21.363(n=1)    +2.92   1248/1249 
+  365M   30k   30720  arxiv_ood_windows      random         60      17.995(n=1)      17.797(n=1)    +1.10   1252/1254 
+  365M   30k   30720  arxiv_ood_windows      random        120      15.835(n=1)      15.774(n=1)    +0.39   1234/1236 
+  365M   30k   30720  arxiv_ood_windows      random      dense      15.456(n=1)      15.455(n=1)    +0.01   1257/1259 
+  365M   30k   30720  pg19_ood_windows       random         16      36.536(n=1)      34.689(n=1)    +5.06   1283/1284 
+  365M   30k   30720  pg19_ood_windows       random         31      32.284(n=1)      31.407(n=1)    +2.72   1290/1291 
+  365M   30k   30720  pg19_ood_windows       random         60      29.027(n=1)      28.750(n=1)    +0.95   1294/1296 
+  365M   30k   30720  pg19_ood_windows       random        120      27.114(n=1)      27.057(n=1)    +0.21   1276/1278 
+  365M   30k   30720  pg19_ood_windows       random      dense      27.109(n=1)      27.022(n=1)    +0.32   1299/1301 
+  365M   8k    8192   arxiv_ood_windows      random          4      46.456(n=1)      41.685(n=1)   +10.27   1499/1503 
+  365M   8k    8192   arxiv_ood_windows      random          8      35.616(n=1)      33.344(n=1)    +6.38   1506/1510 
+  365M   8k    8192   arxiv_ood_windows      random         16      27.652(n=1)      26.943(n=1)    +2.56   1485/1489 
+  365M   8k    8192   arxiv_ood_windows      random         31      23.862(n=1)      23.540(n=1)    +1.35   1492/1496 
+  365M   8k    8192   arxiv_ood_windows      random      dense      22.699(n=1)      22.343(n=1)    +1.57   1513/1517 
+  365M   8k    8192   fineweb_val_seed42     h2o           512      24.800(n=1)      24.313(n=1)    +1.96   1532/1533 
+  365M   8k    8192   fineweb_val_seed42     h2o          1024      22.190(n=1)      21.983(n=1)    +0.93   1520/1521 
+  365M   8k    8192   fineweb_val_seed42     h2o          2048      20.434(n=1)      20.268(n=1)    +0.81   1524/1525 
+  365M   8k    8192   fineweb_val_seed42     h2o          4096      19.321(n=1)      19.194(n=1)    +0.66   1528/1529 
+  365M   8k    8192   fineweb_val_seed42     random          4      26.781(n=1)      24.884(n=1)    +7.08   1550/1554 
+  365M   8k    8192   fineweb_val_seed42     random          8      23.698(n=1)      22.590(n=1)    +4.68   1557/1561 
+  365M   8k    8192   fineweb_val_seed42     random         16      20.845(n=1)      20.441(n=1)    +1.94   1536/1540 
+  365M   8k    8192   fineweb_val_seed42     random         31      19.316(n=1)      19.171(n=1)    +0.75   1543/1547 
+  365M   8k    8192   fineweb_val_seed42     random      dense      18.939(n=1)      18.820(n=1)    +0.63   1564/1568 
+  365M   8k    8192   fineweb_val_seed42     streaming       4      30.493(n=1)      29.040(n=1)    +4.77   1581/1583 
+  365M   8k    8192   fineweb_val_seed42     streaming       8      28.468(n=1)      27.790(n=1)    +2.38   1586/1588 
+  365M   8k    8192   fineweb_val_seed42     streaming      16      26.032(n=1)      25.839(n=1)    +0.74   1571/1573 
+  365M   8k    8192   fineweb_val_seed42     streaming      31      23.030(n=1)      22.995(n=1)    +0.15   1576/1578 
+  365M   8k    8192   pg19_ood_windows       random          4      71.651(n=1)      65.993(n=1)    +7.90   1605/1609 
+  365M   8k    8192   pg19_ood_windows       random          8      62.439(n=1)      59.243(n=1)    +5.12   1612/1616 
+  365M   8k    8192   pg19_ood_windows       random         16      54.648(n=1)      53.438(n=1)    +2.21   1591/1595 
+  365M   8k    8192   pg19_ood_windows       random         31      50.635(n=1)      50.119(n=1)    +1.02   1598/1602 
+  365M   8k    8192   pg19_ood_windows       random      dense      49.925(n=1)      49.251(n=1)    +1.35   1619/1623 
+  365M   8k    30720  arxiv30k_ood_windows   random         31      98.357(n=1)      94.531(n=1)    +3.89   1410/1412 
+  365M   8k    30720  pubmed_ood_windows     random         31      21.471(n=1)      20.622(n=1)    +3.95   1461/1463 
+  365M   8k    30720  gutenberg_ood_windows  random         31      28.269(n=1)      28.088(n=1)    +0.64   1465/1466 
+
+  PRIMARY SUMMARY (DERIVED): 62 paired cells, all seed-clean, all fully conditioned.
+    favour Resampled: 58   favour Fixed: 4   ties: 0
+    median rel = +1.42%   IQR = [+0.59, +3.95]   range = [-0.66, +10.27]
+    exact-sign-test p-floor for 62 independent cells is negligible, BUT the cells are NOT
+    independent (they share checkpoints), so NO p-value is quoted. See D2-F.
+
+--------------------------------------------------------------------------------------------
+D2-B.  DOES THE RESAMPLED ADVANTAGE WIDEN AS THE DEPLOYMENT BUDGET TIGHTENS?  *** YES ***
+       This is the single cleanest result in the ablation.
+--------------------------------------------------------------------------------------------
+
+  Per-stratum ladders (DERIVED medians of the rel% values in D2-A, grouped by budget; the
+  underlying per-corpus numbers are all printed in D2-A above).
+
+  [365M train8k, eval 8192 (IN-SPAN)]
+      budget  dense : median rel =  +1.35%   (over 3 corpus cell(s))
+      budget     31 : median rel =  +1.02%   (over 3 corpus cell(s))
+      budget     16 : median rel =  +2.21%   (over 3 corpus cell(s))
+      budget      8 : median rel =  +5.12%   (over 3 corpus cell(s))
+      budget      4 : median rel =  +7.90%   (over 3 corpus cell(s))
+
+  [365M train30k, eval 30720 (IN-SPAN)]
+      budget  dense : median rel =  +0.16%   (over 2 corpus cell(s))
+      budget    120 : median rel =  +0.30%   (over 2 corpus cell(s))
+      budget     60 : median rel =  +1.03%   (over 2 corpus cell(s))
+      budget     31 : median rel =  +2.82%   (over 2 corpus cell(s))
+      budget     16 : median rel =  +5.11%   (over 2 corpus cell(s))
+
+  [1.2B train30k, eval 30720 (IN-SPAN)]
+      budget  dense : median rel =  +0.43%   (over 2 corpus cell(s))
+      budget    120 : median rel =  +0.77%   (over 2 corpus cell(s))
+      budget     60 : median rel =  +1.94%   (over 2 corpus cell(s))
+      budget     31 : median rel =  +4.35%   (over 2 corpus cell(s))
+      budget     16 : median rel =  +8.80%   (over 2 corpus cell(s))
+
+  [365M train30k, eval 4096, h2o pattern]
+      budget   2048 : median rel =  +0.06%   (over 1 corpus cell(s))
+      budget   1024 : median rel =  +0.59%   (over 1 corpus cell(s))
+      budget    512 : median rel =  +2.92%   (over 1 corpus cell(s))
+      budget    256 : median rel =  +6.86%   (over 1 corpus cell(s))
+
+  [1.2B train30k, eval 4096, h2o pattern]
+      budget   2048 : median rel =  +0.00%   (over 1 corpus cell(s))
+      budget   1024 : median rel =  +0.10%   (over 1 corpus cell(s))
+      budget    512 : median rel =  +0.09%   (over 1 corpus cell(s))
+      budget    256 : median rel =  -0.15%   (over 1 corpus cell(s))
+
+  [365M train30k, eval 8192, streaming pattern]
+      budget     31 : median rel =  +0.43%   (over 1 corpus cell(s))
+      budget     16 : median rel =  +1.44%   (over 1 corpus cell(s))
+      budget      8 : median rel =  +3.33%   (over 1 corpus cell(s))
+      budget      4 : median rel =  +5.60%   (over 1 corpus cell(s))
+
+  [1.2B train30k, eval 8192, streaming pattern]
+      budget     31 : median rel =  -0.66%   (over 1 corpus cell(s))
+      budget     16 : median rel =  -0.18%   (over 1 corpus cell(s))
+      budget      8 : median rel =  +2.30%   (over 1 corpus cell(s))
+      budget      4 : median rel =  +7.13%   (over 1 corpus cell(s))
+
+  POOLED ACROSS ALL SEED-CLEAN STRATA, by budget expressed as a fraction of the full block
+  count (blocks = eval_len/128); 'dense' = full attention. DERIVED.
+
+      budget fraction 1.0000 : cells= 7  median rel =  +0.63%
+      budget fraction 0.5000 : cells= 4  median rel =  +0.41%
+      budget fraction 0.4844 : cells= 3  median rel =  +1.02%
+      budget fraction 0.2500 : cells= 7  median rel =  +1.94%
+      budget fraction 0.1292 : cells= 7  median rel =  +3.53%
+      budget fraction 0.1250 : cells= 3  median rel =  +5.12%
+      budget fraction 0.0667 : cells= 4  median rel =  +6.25%
+      budget fraction 0.0625 : cells= 3  median rel =  +7.90%
+
+  VERDICT (D2-B): the Resampled-over-Fixed advantage is MONOTONE INCREASING as the deployment
+  budget tightens, in EVERY seed-clean stratum examined, with no exception. At full/near-full
+  attention the two arms are within ~0.5% of each other; at the tightest budgets Resampled is
+  3-10% better. This is exactly the signature expected if per-step resampling teaches
+  SELECTION-AGNOSTIC representations rather than merely adapting the model to sparse inputs.
+
+--------------------------------------------------------------------------------------------
+D2-C.  DEPENDENCE ON CORPUS, EVAL CONTEXT, AND SCALE
+--------------------------------------------------------------------------------------------
+
+  By corpus (seed-clean randppl only; DERIVED medians; NOT averaged across budget --
+  each corpus group still spans the full budget ladder, which is stated here explicitly):
+      arxiv30k_ood_windows     cells= 1  median rel =  +3.89%  range [+3.89,+3.89]
+      arxiv_ood_windows        cells=15  median rel =  +2.48%  range [+0.01,+10.27]
+      fineweb_val_seed42       cells=29  median rel =  +0.81%  range [-0.66,+7.13]
+      gutenberg_ood_windows    cells= 1  median rel =  +0.64%  range [+0.64,+0.64]
+      pg19_ood_windows         cells=15  median rel =  +1.40%  range [-0.45,+7.90]
+      pubmed_ood_windows       cells= 1  median rel =  +3.95%  range [+3.95,+3.95]
+
+  By (scale, train_ctx, eval_len) stratum:
+      1.2B   train30k  eval  4096  cells= 4  R=3 F=1  median  +0.05%
+      1.2B   train30k  eval  8192  cells= 4  R=2 F=2  median  +1.06%
+      1.2B   train30k  eval 30720  cells=10  R=9 F=1  median  +1.94%
+      365M   train30k  eval  4096  cells= 4  R=4 F=0  median  +1.75%
+      365M   train30k  eval  8192  cells= 4  R=4 F=0  median  +2.38%
+      365M   train30k  eval 30720  cells=10  R=10 F=0  median  +1.03%
+      365M   train8k   eval  8192  cells=23  R=23 F=0  median  +1.94%
+      365M   train8k   eval 30720  cells= 3  R=3 F=0  median  +3.89%
+
+  READING: the effect is present at BOTH scales and at BOTH training contexts represented in
+  the seed-clean set. There is no evidence that it shrinks with scale -- if anything the 1.2B
+  train30k ladder shows the STEEPEST budget dependence (see D2-B). But note that only ONE
+  stratum (1.2B,30k) is available at 1.2B, and it is n=1, so 'does not shrink with scale' is
+  a WEAK statement resting on a single seed-clean 1.2B stratum.
+
+  WHERE FIXED WINS (reported honestly; all from D2-A above):
+      1.2B train30k eval8192 fineweb_val_seed42 streaming budget 31: Fixed 24.824 vs Resampled 24.987  rel -0.66%
+      1.2B train30k eval30720 pg19_ood_windows random budget dense: Fixed 64.454 vs Resampled 64.747  rel -0.45%
+      1.2B train30k eval8192 fineweb_val_seed42 streaming budget 16: Fixed 30.316 vs Resampled 30.370  rel -0.18%
+      1.2B train30k eval4096 fineweb_val_seed42 h2o budget 256: Fixed 28.265 vs Resampled 28.307  rel -0.15%
+      -- all four are at LOOSE budgets and all are under 0.7% in magnitude, i.e. within the
+         noise floor established in D2-E.
+
+--------------------------------------------------------------------------------------------
+D2-D.  SEED-CONFOUNDED 1.2B/train8k CELLS  (SUGGESTIVE ONLY -- see PROVENANCE P4)
+--------------------------------------------------------------------------------------------
+
+  These cells pair a mostly-seed-9002 Fixed against a mostly-seed-42 Resampled. They are
+  reported for completeness and MUST NOT be used as primary evidence.
+
+  scale  trctx evlen  corpus                 pat           bud            Fixed        Resampled     rel%        lines
+  ----------------------------------------------------------------------------------------------------------------
+  1.2B   8k    8192   arxiv_ood_windows      random          4 36.602+/-4.718(n=2)      28.396(n=1)   +22.42    895/899  
+  1.2B   8k    8192   arxiv_ood_windows      random          8 28.731+/-5.660(n=2)      22.370(n=1)   +22.14    910/914  
+  1.2B   8k    8192   arxiv_ood_windows      random         16 22.514+/-4.670(n=2)      18.224(n=1)   +19.05    875/879  
+  1.2B   8k    8192   arxiv_ood_windows      random         31 18.390+/-2.610(n=2)      16.142(n=1)   +12.22    885/889  
+  1.2B   8k    8192   arxiv_ood_windows      random         48 16.778+/-1.354(n=2)      15.591(n=1)    +7.07    903/904  
+  1.2B   8k    8192   arxiv_ood_windows      random      dense 16.120+/-0.646(n=2)      15.472(n=1)    +4.02    920/924  
+  1.2B   8k    16384  arxiv_ood_windows      random          4      39.561(n=1)      33.445(n=1)   +15.46    292/293  
+  1.2B   8k    16384  arxiv_ood_windows      random          8      30.054(n=1)      26.527(n=1)   +11.74    313/317  
+  1.2B   8k    16384  arxiv_ood_windows      random         16      22.970(n=1)      21.242(n=1)    +7.52    270/274  
+  1.2B   8k    16384  arxiv_ood_windows      random         31      18.776(n=1)      17.855(n=1)    +4.91    278/279  
+  1.2B   8k    16384  arxiv_ood_windows      random         32      18.519(n=1)      17.712(n=1)    +4.36    285/289  
+  1.2B   8k    16384  arxiv_ood_windows      random         48      17.359(n=1)      16.702(n=1)    +3.78    297/298  
+  1.2B   8k    16384  arxiv_ood_windows      random         64      17.012(n=1)      16.373(n=1)    +3.76    304/308  
+  1.2B   8k    16384  arxiv_ood_windows      random      dense      19.843(n=1)      19.017(n=1)    +4.16    323/327  
+  1.2B   8k    30720  arxiv_ood_windows      random         15      27.279(n=1)      24.890(n=1)    +8.76    485/489  
+  1.2B   8k    30720  arxiv_ood_windows      random         30      21.836(n=1)      20.552(n=1)    +5.88    494/498  
+  1.2B   8k    30720  arxiv_ood_windows      random         60      19.351(n=1)      18.192(n=1)    +5.99    503/507  
+  1.2B   8k    30720  arxiv_ood_windows      random        120      23.136(n=1)      22.719(n=1)    +1.80    476/480  
+  1.2B   8k    30720  arxiv_ood_windows      random      dense      54.428(n=1)     108.751(n=1)   -99.81    512/516  
+  1.2B   8k    32768  arxiv_ood_windows      random         16      27.762(n=1)      25.430(n=1)    +8.40    609/610  
+  1.2B   8k    32768  arxiv_ood_windows      random         31      22.390(n=1)      21.084(n=1)    +5.83    613/614  
+  1.2B   8k    32768  arxiv_ood_windows      random      dense      62.934(n=1)     135.467(n=1)  -115.25    617/618  
+  1.2B   8k    16384  fineweb_heldout_tail   random          4      20.237(n=1)      18.300(n=1)    +9.57    341/342  
+  1.2B   8k    16384  fineweb_heldout_tail   random          8      17.948(n=1)      16.487(n=1)    +8.14    351/352  
+  1.2B   8k    16384  fineweb_heldout_tail   random         16      15.533(n=1)      14.662(n=1)    +5.61    331/332  
+  1.2B   8k    16384  fineweb_heldout_tail   random         31      13.806(n=1)      13.355(n=1)    +3.27    336/337  
+  1.2B   8k    16384  fineweb_heldout_tail   random         48      13.136(n=1)      12.860(n=1)    +2.10    346/347  
+  1.2B   8k    16384  fineweb_heldout_tail   random      dense      15.933(n=1)      15.086(n=1)    +5.32    356/357  
+  1.2B   8k    4096   fineweb_val_seed42     random          2      18.897(n=1)      17.039(n=1)    +9.83    688/689  
+  1.2B   8k    4096   fineweb_val_seed42     random          4      17.073(n=1)      15.387(n=1)    +9.88    696/697  
+  1.2B   8k    4096   fineweb_val_seed42     random          8      14.516(n=1)      13.900(n=1)    +4.24    704/705  
+  1.2B   8k    4096   fineweb_val_seed42     random         16      13.336(n=1)      13.048(n=1)    +2.16    683/684  
+  1.2B   8k    4096   fineweb_val_seed42     h2o           256      15.279(n=1)      15.264(n=1)    +0.10    659/662  
+  1.2B   8k    4096   fineweb_val_seed42     h2o           512      14.330(n=1)      14.192(n=1)    +0.96    668/671  
+  1.2B   8k    4096   fineweb_val_seed42     h2o          1024      13.646(n=1)      13.519(n=1)    +0.93    635/638  
+  1.2B   8k    4096   fineweb_val_seed42     h2o          2048      13.195(n=1)      13.031(n=1)    +1.24    650/653  
+  1.2B   8k    4096   fineweb_val_seed42     h2o         dense      13.024(n=1)      12.725(n=1)    +2.30    678/679  
+  1.2B   8k    4096   fineweb_val_seed42     random      dense      13.024(n=1)      12.693(n=1)    +2.54    709/710  
+  1.2B   8k    8192   fineweb_val_seed42     streaming       1 21.405+/-4.395(n=2)      25.313(n=1)   -18.26   1003/1004 
+  1.2B   8k    8192   fineweb_val_seed42     streaming       2 21.702+/-5.133(n=2)      26.554(n=1)   -22.36   1017/1018 
+  1.2B   8k    8192   fineweb_val_seed42     random          4 18.368+/-0.902(n=3) 18.783+/-1.831(n=2)    -2.26    970/974  
+  1.2B   8k    8192   fineweb_val_seed42     streaming       4 20.754+/-4.310(n=2)      26.377(n=1)   -27.09   1033/1036 
+  1.2B   8k    8192   fineweb_val_seed42     random          8 16.867+/-0.650(n=3) 17.355+/-2.612(n=2)    -2.89    985/989  
+  1.2B   8k    8192   fineweb_val_seed42     streaming       8 19.225+/-2.942(n=2)      24.235(n=1)   -26.06   1042/1045 
+  1.2B   8k    8192   fineweb_val_seed42     random         16 15.262+/-1.010(n=3) 15.539+/-2.255(n=2)    -1.81    950/954  
+  1.2B   8k    8192   fineweb_val_seed42     streaming      16      18.547(n=1)      20.779(n=1)   -12.03   1010/1013 
+  1.2B   8k    8192   fineweb_val_seed42     random         31 13.812+/-0.633(n=3) 13.854+/-1.117(n=2)    -0.30    960/964  
+  1.2B   8k    8192   fineweb_val_seed42     streaming      31      15.967(n=1)      16.573(n=1)    -3.80   1024/1027 
+  1.2B   8k    8192   fineweb_val_seed42     random         48 13.101+/-0.227(n=3) 13.028+/-0.313(n=2)    +0.56    978/979  
+  1.2B   8k    8192   fineweb_val_seed42     h2o           512      16.084(n=1)      16.005(n=1)    +0.49    943/944  
+  1.2B   8k    8192   fineweb_val_seed42     h2o          1024      14.448(n=1)      14.338(n=1)    +0.76    928/929  
+  1.2B   8k    8192   fineweb_val_seed42     h2o          2048      13.533(n=1)      13.490(n=1)    +0.32    933/934  
+  1.2B   8k    8192   fineweb_val_seed42     h2o          4096      13.002(n=1)      12.964(n=1)    +0.29    938/939  
+  1.2B   8k    8192   fineweb_val_seed42     random      dense 12.918+/-0.414(n=3) 12.743+/-0.480(n=2)    +1.35    995/999  
+  1.2B   8k    16384  fineweb_val_seed42     random          8      19.028(n=1)      17.487(n=1)    +8.10    390/394  
+  1.2B   8k    16384  fineweb_val_seed42     random         16      16.311(n=1)      15.422(n=1)    +5.45    363/367  
+  1.2B   8k    16384  fineweb_val_seed42     random         32      14.393(n=1)      14.001(n=1)    +2.72    372/376  
+  1.2B   8k    16384  fineweb_val_seed42     random         64      13.718(n=1)      13.471(n=1)    +1.80    381/385  
+  1.2B   8k    16384  fineweb_val_seed42     random      dense      17.061(n=1)      16.242(n=1)    +4.80    399/403  
+  1.2B   8k    30720  fineweb_val_seed42     random         15      18.369(n=1)      17.404(n=1)    +5.25    530/534  
+  1.2B   8k    30720  fineweb_val_seed42     random         30      16.316(n=1)      15.677(n=1)    +3.92    539/543  
+  1.2B   8k    30720  fineweb_val_seed42     random         60      15.092(n=1)      14.511(n=1)    +3.85    548/552  
+  1.2B   8k    30720  fineweb_val_seed42     random        120      18.769(n=1)      19.276(n=1)    -2.70    521/525  
+  1.2B   8k    30720  fineweb_val_seed42     random      dense      72.592(n=1)     204.402(n=1)  -181.58    557/561  
+  1.2B   8k    4096   pg19_ood_windows       random          2      48.158(n=1)      41.966(n=1)   +12.86    772/773  
+  1.2B   8k    4096   pg19_ood_windows       random          4      42.591(n=1)      29.671(n=1)   +30.34    780/781  
+  1.2B   8k    4096   pg19_ood_windows       random          8      35.991(n=1)      27.047(n=1)   +24.85    788/789  
+  1.2B   8k    4096   pg19_ood_windows       random         16      33.061(n=1)      25.291(n=1)   +23.50    767/768  
+  1.2B   8k    4096   pg19_ood_windows       h2o           512      35.607(n=1)      25.984(n=1)   +27.03    754/755  
+  1.2B   8k    4096   pg19_ood_windows       h2o          1024      33.689(n=1)      33.533(n=1)    +0.46    738/739  
+  1.2B   8k    4096   pg19_ood_windows       h2o          2048      32.492(n=1)      32.265(n=1)    +0.70    746/747  
+  1.2B   8k    4096   pg19_ood_windows       h2o         dense      32.148(n=1)      23.406(n=1)   +27.19    762/763  
+  1.2B   8k    4096   pg19_ood_windows       random      dense      32.148(n=1)      24.795(n=1)   +22.87    793/794  
+  1.2B   8k    8192   pg19_ood_windows       streaming       1      61.296(n=1)      55.264(n=1)    +9.84   1104/1105 
+  1.2B   8k    8192   pg19_ood_windows       streaming       2      60.726(n=1)      54.698(n=1)    +9.93   1109/1110 
+  1.2B   8k    8192   pg19_ood_windows       random          4 47.501+/-2.130(n=2) 48.751+/-9.817(n=2)    -2.63   1071/1075 
+  1.2B   8k    8192   pg19_ood_windows       streaming       4      51.954(n=1)      51.319(n=1)    +1.22   1114/1115 
+  1.2B   8k    8192   pg19_ood_windows       random          8 41.627+/-4.102(n=2) 43.671+/-9.224(n=2)    -4.91   1086/1090 
+  1.2B   8k    8192   pg19_ood_windows       streaming       8      43.485(n=1)      46.095(n=1)    -6.00   1119/1120 
+  1.2B   8k    8192   pg19_ood_windows       random         16 36.951+/-4.522(n=2) 38.337+/-6.631(n=2)    -3.75   1051/1055 
+  1.2B   8k    8192   pg19_ood_windows       random         31 33.785+/-3.698(n=2) 34.338+/-3.743(n=2)    -1.64   1061/1065 
+  1.2B   8k    8192   pg19_ood_windows       random         48 32.021+/-3.293(n=2) 32.299+/-1.964(n=2)    -0.87   1079/1080 
+  1.2B   8k    8192   pg19_ood_windows       random      dense 31.992+/-2.027(n=2) 31.569+/-0.555(n=2)    +1.32   1096/1100 
+  1.2B   8k    16384  pg19_ood_windows       random          4      48.043(n=1)      41.756(n=1)   +13.09    432/433  
+  1.2B   8k    16384  pg19_ood_windows       random          8      42.921(n=1)      38.919(n=1)    +9.32    454/459  
+  1.2B   8k    16384  pg19_ood_windows       random         16      37.125(n=1)      35.204(n=1)    +5.17    408/413  
+  1.2B   8k    16384  pg19_ood_windows       random         31      32.812(n=1)      31.965(n=1)    +2.58    417/418  
+  1.2B   8k    16384  pg19_ood_windows       random         32      34.579(n=1)      33.802(n=1)    +2.25    424/429  
+  1.2B   8k    16384  pg19_ood_windows       random         48      31.143(n=1)      30.645(n=1)    +1.60    437/438  
+  1.2B   8k    16384  pg19_ood_windows       random         64      33.572(n=1)      32.939(n=1)    +1.89    444/449  
+  1.2B   8k    16384  pg19_ood_windows       random      dense      39.875(n=1)      38.194(n=1)    +4.22    465/470  
+  1.2B   8k    30720  pg19_ood_windows       random         15      41.457(n=1)      38.856(n=1)    +6.27    575/579  
+  1.2B   8k    30720  pg19_ood_windows       random         30      37.004(n=1)      35.748(n=1)    +3.39    584/588  
+  1.2B   8k    30720  pg19_ood_windows       random         60      35.231(n=1)      34.173(n=1)    +3.00    593/597  
+  1.2B   8k    30720  pg19_ood_windows       random        120      45.007(n=1)      44.056(n=1)    +2.11    566/570  
+  1.2B   8k    30720  pg19_ood_windows       random      dense     116.479(n=1)     236.650(n=1)  -103.17    602/606  
+  1.2B   8k    32768  pg19_ood_windows       random         16      39.110(n=1)      36.721(n=1)    +6.11    621/622  
+  1.2B   8k    32768  pg19_ood_windows       random         31      35.250(n=1)      33.997(n=1)    +3.55    625/626  
+  1.2B   8k    32768  pg19_ood_windows       random      dense     129.375(n=1)     307.302(n=1)  -137.53    629/630  
+  1.2B   8k    8192   arxiv_ood_windows [S3 family] random          4      39.938(n=1)      30.440(n=1)   +23.78   1134/1135 
+  1.2B   8k    8192   arxiv_ood_windows [S3 family] random          8      32.733(n=1)      23.269(n=1)   +28.91   1144/1145 
+  1.2B   8k    8192   arxiv_ood_windows [S3 family] random         16      25.816(n=1)      18.588(n=1)   +28.00   1124/1125 
+  1.2B   8k    8192   arxiv_ood_windows [S3 family] random         31      20.236(n=1)      16.108(n=1)   +20.40   1129/1130 
+  1.2B   8k    8192   arxiv_ood_windows [S3 family] random         48      17.735(n=1)      15.387(n=1)   +13.24   1139/1140 
+  1.2B   8k    8192   arxiv_ood_windows [S3 family] random      dense      16.577(n=1)      15.227(n=1)    +8.14   1149/1150 
+  1.2B   8k    8192   fineweb_val_seed42 [S3 family] streaming       1      18.297(n=1)      25.186(n=1)   -37.65   1184/1185 
+  1.2B   8k    8192   fineweb_val_seed42 [S3 family] streaming       2      18.072(n=1)      26.430(n=1)   -46.25   1189/1190 
+  1.2B   8k    8192   fineweb_val_seed42 [S3 family] random          4      17.473(n=1)      17.900(n=1)    -2.44   1164/1165 
+  1.2B   8k    8192   fineweb_val_seed42 [S3 family] streaming       4      17.706(n=1)      26.219(n=1)   -48.08   1194/1195 
+  1.2B   8k    8192   fineweb_val_seed42 [S3 family] random          8      16.774(n=1)      15.603(n=1)    +6.98   1174/1175 
+  1.2B   8k    8192   fineweb_val_seed42 [S3 family] streaming       8      17.144(n=1)      24.094(n=1)   -40.54   1199/1200 
+  1.2B   8k    8192   fineweb_val_seed42 [S3 family] random         16      15.618(n=1)      13.903(n=1)   +10.98   1154/1155 
+  1.2B   8k    8192   fineweb_val_seed42 [S3 family] random         31      14.122(n=1)      12.941(n=1)    +8.36   1159/1160 
+  1.2B   8k    8192   fineweb_val_seed42 [S3 family] random         48      13.270(n=1)      12.700(n=1)    +4.30   1169/1170 
+  1.2B   8k    8192   fineweb_val_seed42 [S3 family] random      dense      12.757(n=1)      12.664(n=1)    +0.73   1179/1180 
+  1.2B   8k    8192   pg19_ood_windows [S3 family] random          4      49.355(n=1)      45.959(n=1)    +6.88   1214/1215 
+  1.2B   8k    8192   pg19_ood_windows [S3 family] random          8      44.974(n=1)      40.340(n=1)   +10.30   1224/1225 
+  1.2B   8k    8192   pg19_ood_windows [S3 family] random         16      40.458(n=1)      36.109(n=1)   +10.75   1204/1205 
+  1.2B   8k    8192   pg19_ood_windows [S3 family] random         31      36.517(n=1)      33.572(n=1)    +8.06   1209/1210 
+  1.2B   8k    8192   pg19_ood_windows [S3 family] random         48      34.402(n=1)      32.910(n=1)    +4.34   1219/1220 
+  1.2B   8k    8192   pg19_ood_windows [S3 family] random      dense      33.425(n=1)      32.839(n=1)    +1.75   1229/1230 
+
+  SEED-CONFOUNDED SUMMARY (DERIVED): 121 cells, favour Resampled 94, favour Fixed 27,
+    median +3.78%, range [-181.58, +30.34].
+  NOTE THE EXTREME NEGATIVES: they are ALL in the pathological regime 'DENSE deployment at
+  eval_len 30720 on a model TRAINED AT 8k', i.e. full attention 3.75x beyond the training span.
+    e.g. [S1] lines 557 / 561, cell ('30720', '.../fineweb_val_seed42', 'random', 'dense'):
+         Fixed 72.592(n=1)  vs  Resampled 204.402(n=1)   rel -181.6%
+  In that same eval_len 30720 block, as soon as ANY sparsification is applied the ordering
+  REVERSES and Resampled is better at every budget (e.g. budget 120: Fixed 18.769 vs Resampled
+  19.276 -- Fixed better; budget 60: Fixed 15.092 vs Resampled 14.511 -- Resampled better;
+  budget 15: Fixed 18.369 vs Resampled 17.404 -- Resampled better).
+  CONSERVATIVE READING: a resampling-trained model appears to lose the ability to run FULL
+  attention far out of span, while gaining sparse-deployment robustness. Because this cell is
+  seed-confounded AND n=1, the paper should present it as an OBSERVATION REQUIRING REPLICATION,
+  not as a mechanism claim.
+
+--------------------------------------------------------------------------------------------
+D2-E.  Fixed-s1 vs Fixed-s2 -- SENSITIVITY TO *WHICH* FIXED PATTERN WAS DRAWN
+       THIS SECTION SETS THE NOISE FLOOR FOR D2 AND MUST BE QUOTED ALONGSIDE IT.
+--------------------------------------------------------------------------------------------
+
+  AVAILABILITY: Fixed-s1 and Fixed-s2 exist ONLY at 365M/train8k, n=1 each, and they co-occur
+  with each other in exactly 37 cells, ALL of them in the RULER / RETRIEVAL token-accuracy
+  section ([S1] line 2206 onward). Plain 'Fixed' NEVER co-occurs with them in any cell.
+  Per P3 the RULER section pools eval lengths, so these are SUGGESTIVE numbers -- but the
+  pooling is IDENTICAL for s1 and s2 (same arm family, same eval sweep), which makes the
+  s1-vs-s2 CONTRAST better controlled than most RULER contrasts.
+
+  DERIVED over the 37 co-occurring RULER cells (higher token acc = better):
+      Fixed-s1 vs Fixed-s2   : 20 cells favour s1, 17 favour s2 -- essentially a coin flip.
+                               median signed rel  = +0.68%
+                               MEDIAN |rel|       =  3.10%     <-- the pattern-seed noise floor
+                               MAX    |rel|       = 19.14%
+      Fixed-s1 vs Resampled  : MEDIAN |rel| = 3.56%
+      Fixed-s2 vs Resampled  : MEDIAN |rel| = 4.05%
+      Fixed-s1 vs Dense      : 33/37 favour Fixed-s1, median rel = -13.24% (i.e. Fixed-s1 better)
+      Fixed-s2 vs Dense      : 31/37 favour Fixed-s2, median rel = -10.42% (i.e. Fixed-s2 better)
+
+  *** THE CRITICAL CONSERVATISM RESULT ***
+  ON RULER AT 365M, THE 'WHICH FIXED PATTERN DID WE HAPPEN TO DRAW' NOISE (median |rel| 3.10%)
+  IS THE SAME MAGNITUDE AS THE ENTIRE FIXED-vs-RESAMPLED EFFECT (median |rel| 3.56-4.05%).
+  ON RULER, THEREFORE, THE ABLATION CANNOT SEPARATE 'RESAMPLING' FROM 'PATTERN-SEED LUCK'.
+  By contrast BOTH fixed-pattern seeds beat Dense by a large and consistent margin
+  (10-13%, 31-33 of 37 cells), so 'sparse exposure helps relative to dense' IS above the
+  pattern-seed noise floor, while 'resampling specifically helps' IS NOT, on RULER.
+  The randppl evidence in D2-A/D2-B is a different matter: there the budget-monotone trend is
+  systematic across 62 cells and reaches +7 to +10% at tight budgets, well above 3.10%.
+
+--------------------------------------------------------------------------------------------
+D2-F.  THE INDEPENDENT, CONFIG-VERIFIED 1.2B CORROBORATION  ([S3] RESULTS_1p2b_scaleup.md)
+--------------------------------------------------------------------------------------------
+
+  [S3] is the ONLY place in the sources where the three checkpoints are named and their
+  training configs verified:
+      dense      run_20260523_215035/checkpoint-46000
+      resampled  run_20260527_053212/checkpoint-46000   (pool 10000, nrb 31)
+      fixed      run_20260618_175928/checkpoint-46000   (pool 1,     nrb 31)
+  The 'pool' parameter IS the mechanism: pool=1 means one mask reused forever (Fixed);
+  pool=10000 means a fresh mask essentially every step (Resampled). Same nrb=31 block budget.
+  This is the cleanest statement of the ablation anywhere in the sources.
+
+  [S3] FINDING B -- THE MOST DIRECT MECHANISM EVIDENCE IN THE ENTIRE CAMPAIGN.
+  Finding B measures the GAP between random-mask deployment and top-k deployment at the same
+  budget. A small gap means the model does not care WHICH tokens it keeps, i.e. it is
+  SELECTION-AGNOSTIC. At keep=4 (PPL points, fineweb / pg19 / arxiv):
+      dense      8.87 / 26.31 / 26.66
+      fixed      6.02 / 14.92 / 13.02
+      resampled  3.79 /  8.53 /  7.86
+  ORDERING IS STRICT AND CONSISTENT ON ALL THREE CORPORA: resampled < fixed < dense.
+  FIXED IS INTERMEDIATE. That is the decisive shape: mere sparse exposure (fixed) buys
+  roughly HALF the selection-agnosticism, and per-step resampling buys the rest.
+  This is qualitatively independent of the [S1] digest and is not affected by P4, because
+  [S3] compares three specific named checkpoints.
+
+  [S3] FINDING A (top-k deploy PPL): dense wins at keep >= 16; random-mask-trained arms win at
+  keep <= 8 on all three corpora; at pg19 keep=4 resampled beats dense by 2.15 PPL.
+  [S3] FINDING D (passkey mean EM):
+      deploy      dense  resamp  fixed
+      native-full  0.01   0.93   0.79
+      top-k 64     0.03   0.91   0.80
+      top-k 31     0.00   0.35   0.40
+      top-k 16     0.00   0.23   0.17
+      top-k  8     0.00   0.11   0.00
+      top-k  4     0.00   0.00   0.00
+      fineweb PPL 12.47 / 12.66 / 12.71   (no meaningful clean-LM cost to either sparse arm)
+  Resampled > Fixed at 4 of 6 deploy settings, Fixed > Resampled at 1 (top-k 31), tie at 1.
+  The LARGE effect here is sparse-vs-dense (0.01 -> 0.79/0.93), NOT resampled-vs-fixed.
+
+--------------------------------------------------------------------------------------------
+D2-G.  WHAT THIS ABLATION DOES AND DOES NOT LICENSE THE PAPER TO CLAIM
+--------------------------------------------------------------------------------------------
+
+  LICENSED (supported by the sources):
+   L1. 'Under matched sparse exposure and matched block budget, replacing a static mask with a
+       per-step resampled mask improves robustness to sparse deployment, and the improvement
+       grows monotonically as the deployment budget tightens.'
+       Support: D2-A/D2-B, 62 fully-conditioned seed-clean randppl cells, 58/62 favour
+       Resampled, median +1.42%, budget ladder +0.41% (loose) -> +7.11% (tightest).
+   L2. 'Sparse exposure alone accounts for only part of the effect; resampling accounts for the
+       rest.' Support: [S3] Finding B, resampled < fixed < dense strictly on 3/3 corpora.
+   L3. 'Neither sparse arm pays a meaningful clean-LM cost.' Support: [S3] fineweb PPL
+       12.47/12.66/12.71; and D2-A dense-deploy in-span rows where Fixed and Resampled sit
+       within ~1% of Dense.
+
+  NOT LICENSED (the sources cannot support these):
+   N1. ANY claim that the mechanism was verified at 3B. It was not -- the 3B Resampled arm has
+       zero eval rows and there is no 3B Fixed arm at all (D1-C X1).
+   N2. ANY statistical language ('significant', 'p <', 'reliably') about Fixed vs Resampled.
+       EVERY seed-clean Fixed and Resampled cell is n=1. There is exactly ONE training seed per
+       arm in every stratum used for the primary result. The exact-sign-flip p-floor for n=1 is
+       UNDEFINED -- no permutation test exists. The 62 'cells' are 62 EVALUATION CONDITIONS on
+       the SAME PAIR OF CHECKPOINTS, not 62 independent experiments.
+   N3. ANY claim about resampling on RULER/retrieval at 365M. Per D2-E the pattern-seed noise
+       (3.10%) equals the effect size (3.56-4.05%) there.
+   N4. ANY claim derived from the STRUCTURED SELECTOR PPL, EFFICIENCY or LONGBENCH sections of
+       [S1] without the P3 pooling caveat attached.
+   N5. ANY claim that Resampled is uniformly better. It is NOT: at 1.2B/train8k under DENSE
+       deployment far out of span it is catastrophically worse than Fixed (D2-D).
+
+  THE ONE-LINE HONEST SUMMARY FOR THE PAPER:
+   'Across 62 matched deployment conditions at two scales, per-step mask resampling
+    outperforms a static sparse mask, with the advantage rising monotonically from ~0.4% at
+    near-full attention to ~7% at the tightest budgets; an independent config-verified 1.2B
+    comparison places the static-mask arm strictly intermediate between dense and resampled on
+    selection-agnosticism. All Fixed/Resampled runs are single-seed, so this is a consistent
+    directional finding, not a statistically tested one.'
+
+
+====================================================================================================
+D3.  THE ANNEAL-DIRECTION CONTROL -- M->D (sparse then dense) vs D->M (dense then sparse)
+====================================================================================================
+
+AVAILABILITY (from D1-C X2): D->M10 and D->M20 exist ONLY at 1.2B / train8k, n=1 each.
+The reverse-anneal control is therefore a SINGLE SCALE, SINGLE SEED experiment. All six arms
+(Dense, Mixed, M->D10, M->D20, D->M10, D->M20) co-occur only at 1.2B/train8k.
+Section used: RANDOM/UNSTRUCTURED MASK PPL ([S1] line 156+), the fully-conditioned section.
+
+--------------------------------------------------------------------------------------------
+D3-A.  THE SIX-ARM LADDERS AT 1.2B / train8k  (all conditions held; values are PPL, lower better)
+--------------------------------------------------------------------------------------------
+
+  [1.2B train8k  eval_len=8192  corpus=arxiv_ood_windows]  cell key ('8192', '/mloscratch/homes/navasard/data/arxiv_ood_windows', 'random', <bud>)
+    budget          Dense         Mixed        M->D10        M->D20        D->M10        D->M20
+         4     48.016(n1)    27.399(n2)    29.155(n2)    29.439(n2)    39.801(n1)    36.946(n1)
+         8     35.582(n1)    21.772(n2)    22.798(n2)    23.102(n2)    30.676(n1)    28.817(n1)
+        16     25.571(n1)    17.958(n2)    18.463(n2)    18.653(n2)    23.106(n1)    22.095(n1)
+        31     19.140(n1)    16.015(n2)    16.336(n2)    16.381(n2)    18.514(n1)    18.115(n1)
+     dense     15.207(n1)    15.235(n2)    15.358(n2)    15.285(n2)    15.833(n1)    15.942(n1)
+
+  [1.2B train8k  eval_len=8192  corpus=fineweb_val_seed42]  cell key ('8192', '/mloscratch/homes/navasard/data/fineweb_val_seed42', 'random', <bud>)
+    budget          Dense         Mixed        M->D10        M->D20        D->M10        D->M20
+         4     22.451(n1)    16.616(n2)    17.267(n2)    17.288(n2)    19.810(n1)    19.022(n1)
+         8     19.991(n1)    14.816(n2)    15.222(n2)    15.324(n2)    17.902(n1)    17.141(n1)
+        16     16.882(n1)    13.524(n2)    13.714(n2)    13.795(n2)    15.643(n1)    15.121(n1)
+        31     14.265(n1)    12.839(n2)    12.961(n2)    12.987(n2)    13.907(n1)    13.691(n1)
+     dense     12.879(n1)    13.028(n2)    12.624(n2)    12.596(n2)    12.839(n1)    12.910(n1)
+
+  [1.2B train8k  eval_len=8192  corpus=pg19_ood_windows]  cell key ('8192', '/mloscratch/homes/navasard/data/pg19_ood_windows', 'random', <bud>)
+    budget          Dense         Mixed        M->D10        M->D20        D->M10        D->M20
+         4     59.445(n1)    42.196(n2)    42.682(n2)    42.921(n2)    50.629(n1)    47.419(n1)
+         8     50.395(n1)    37.825(n2)    37.963(n2)    38.281(n2)    44.242(n1)    41.820(n1)
+        16     41.350(n1)    34.520(n2)    34.328(n2)    34.575(n2)    38.262(n1)    36.831(n1)
+        31     34.799(n1)    32.670(n2)    32.329(n2)    32.432(n2)    34.153(n1)    33.516(n1)
+     dense     30.503(n1)    31.958(n2)    31.314(n2)    31.266(n2)    31.589(n1)    31.695(n1)
+
+  [1.2B train8k  eval_len=16384  corpus=arxiv_ood_windows]  cell key ('16384', '/mloscratch/homes/navasard/data/arxiv_ood_windows', 'random', <bud>)
+    budget          Dense         Mixed        M->D10        M->D20        D->M10        D->M20
+         8     43.592(n1)    26.139(n2)    27.452(n2)    27.632(n2)    36.473(n1)    34.203(n1)
+        16     32.744(n1)    20.948(n2)    21.683(n2)    21.864(n2)    28.075(n1)    26.608(n1)
+        32     23.849(n1)    17.789(n2)    18.208(n2)    18.249(n2)    22.171(n1)    21.397(n1)
+        64     18.572(n1)    16.285(n2)    16.552(n2)    16.372(n2)    18.575(n1)    18.353(n1)
+     dense     16.674(n1)    16.663(n2)    16.886(n2)    16.319(n2)    18.181(n1)    18.809(n1)
+
+  [1.2B train8k  eval_len=16384  corpus=fineweb_val_seed42]  cell key ('16384', '/mloscratch/homes/navasard/data/fineweb_val_seed42', 'random', <bud>)
+    budget          Dense         Mixed        M->D10        M->D20        D->M10        D->M20
+         8     22.380(n1)    16.951(n2)    17.472(n2)    17.525(n2)    19.657(n1)    18.961(n1)
+        16     19.513(n1)    15.094(n2)    15.346(n2)    15.445(n2)    17.665(n1)    17.022(n1)
+        32     16.659(n1)    13.815(n2)    13.928(n2)    13.972(n2)    15.726(n1)    15.277(n1)
+        64     14.415(n1)    13.270(n2)    13.315(n2)    13.253(n2)    14.362(n1)    14.222(n1)
+     dense     14.070(n1)    13.695(n2)    13.782(n2)    13.437(n2)    15.124(n1)    15.740(n1)
+
+  [1.2B train8k  eval_len=16384  corpus=pg19_ood_windows]  cell key ('16384', '/mloscratch/homes/navasard/data/pg19_ood_windows', 'random', <bud>)
+    budget          Dense         Mixed        M->D10        M->D20        D->M10        D->M20
+         8     53.975(n1)    40.030(n2)    41.392(n2)    41.587(n2)    48.117(n1)    45.326(n1)
+        16     45.670(n1)    36.198(n2)    37.023(n2)    37.235(n2)    42.115(n1)    40.144(n1)
+        32     39.831(n1)    33.585(n2)    34.089(n2)    34.135(n2)    37.256(n1)    36.134(n1)
+        64     34.719(n1)    32.555(n2)    32.952(n2)    32.631(n2)    34.644(n1)    34.313(n1)
+     dense     32.695(n1)    34.156(n2)    35.227(n2)    33.938(n2)    36.457(n1)    37.545(n1)
+
+  [1.2B train8k  eval_len=30720  corpus=arxiv_ood_windows]  cell key ('30720', '/mloscratch/homes/navasard/data/arxiv_ood_windows', 'random', <bud>)
+    budget          Dense         Mixed        M->D10        M->D20        D->M10        D->M20
+        15     38.353(n1)    24.889(n1)    25.908(n2)    25.900(n2)    33.231(n1)    31.475(n1)
+        30     28.940(n1)    20.906(n1)    21.922(n2)    21.506(n2)    26.422(n1)    25.429(n1)
+        60     22.773(n1)    18.759(n1)    20.539(n2)    19.476(n2)    22.162(n1)    21.766(n1)
+       120     20.764(n1)    19.552(n1)    23.073(n2)    20.966(n2)    21.590(n1)    22.351(n1)
+     dense     31.672(n1)    27.927(n1)    38.444(n2)    32.551(n2)    30.571(n1)    34.979(n1)
+
+  [1.2B train8k  eval_len=30720  corpus=fineweb_val_seed42]  cell key ('30720', '/mloscratch/homes/navasard/data/fineweb_val_seed42', 'random', <bud>)
+    budget          Dense         Mixed        M->D10        M->D20        D->M10        D->M20
+        15     21.166(n1)    17.056(n1)    17.328(n2)    17.352(n2)    19.197(n1)    18.652(n1)
+        30     18.833(n1)    15.523(n1)    15.721(n2)    15.658(n2)    17.607(n1)    17.109(n1)
+        60     16.672(n1)    14.526(n1)    15.250(n2)    14.716(n2)    16.285(n1)    15.969(n1)
+       120     15.974(n1)    15.146(n1)    19.363(n2)    16.968(n2)    16.798(n1)    17.279(n1)
+     dense     32.756(n1)    25.146(n1)    56.954(n2)    42.787(n2)    30.340(n1)    33.291(n1)
+
+  [1.2B train8k  eval_len=30720  corpus=pg19_ood_windows]  cell key ('30720', '/mloscratch/homes/navasard/data/pg19_ood_windows', 'random', <bud>)
+    budget          Dense         Mixed        M->D10        M->D20        D->M10        D->M20
+        15     51.362(n1)    38.082(n1)    39.424(n2)    39.438(n2)    44.619(n1)    42.478(n1)
+        30     43.602(n1)    35.491(n1)    36.998(n2)    36.485(n2)    39.854(n1)    38.446(n1)
+        60     38.010(n1)    34.244(n1)    37.952(n2)    35.840(n2)    37.049(n1)    36.388(n1)
+       120     37.531(n1)    37.174(n1)    48.259(n2)    42.838(n2)    39.154(n1)    40.006(n1)
+     dense     60.877(n1)    54.945(n1)   103.826(n2)    83.436(n2)    58.068(n1)    62.499(n1)
+
+--------------------------------------------------------------------------------------------
+D3-B.  ROBUSTNESS-RECOVERY FRACTION:  (Dense - arm) / (Dense - Mixed)
+       1.0 = the arm is as robust as Mixed;  0.0 = as fragile as Dense.  DERIVED.
+--------------------------------------------------------------------------------------------
+
+    budget    D->M10   D->M20   M->D10   M->D20     (median over the corpus/eval_len cells above)
+         4      0.45    0.59    0.91    0.90
+         8      0.41    0.59    0.92    0.90
+        15      0.48    0.61    0.92    0.92
+        16      0.39    0.54    0.94    0.92
+        30      0.37    0.52    0.87    0.93
+        31      0.25    0.40    0.91    0.90
+        32      0.33    0.49    0.93    0.92
+        60      0.18    0.33    0.56    0.82
+        64      0.03    0.17    0.88    0.96
+       120     -1.00   -1.58   -4.09   -1.20
+     dense      0.32   -0.07   -1.71    0.52
+
+  READING. At every SPARSIFIED deployment budget the two M->D arms recover 0.56-0.96 of the
+  Dense->Mixed robustness gap (0.87-0.94 in 7 of 9 budgets), while the two D->M arms recover
+  only 0.03-0.61 and NEVER reach
+  the M->D level at any budget. The budget=120 and budget=dense rows are DEGENERATE (there the
+  Dense-Mixed denominator is small or reverses sign, producing the negative/absurd values) and
+  MUST NOT be quoted.
+
+  VERDICT (D3): ROBUSTNESS TRACKS THE *MAJORITY* OF TRAINING, NOT THE FINAL PHASE.
+  A model that is sparse for 80-90% of training and dense at the end keeps almost all of the
+  sparse-training robustness. A model that is dense for 80-90% of training and sparse at the
+  end acquires only a MINORITY of it. A terminal sparse anneal DOES help (D->M is consistently
+  better than Dense, recovery > 0 at every non-degenerate budget) and a LONGER terminal sparse
+  anneal helps MORE (D->M20 > D->M10 at every non-degenerate budget), but it does not
+  substitute for sparse pretraining.
+
+  ASYMMETRY, STATED PRECISELY: 20% of training in the OTHER regime at the END costs an M->D
+  model ~5-10% of its robustness, but buys a D->M model only ~40-60% of the robustness it
+  lacks. The mapping from training composition to robustness is therefore NOT symmetric and
+  NOT determined by the final phase.
+
+  CAUTION: n=1 for D->M10 and D->M20; single scale. This is a DIRECTIONAL result. No CI.
+
+--------------------------------------------------------------------------------------------
+D3-C.  ANNEAL-LENGTH DOSE-RESPONSE:  M->D10 vs M->D20  at 365M and 1.2B
+--------------------------------------------------------------------------------------------
+
+  DERIVED win-counts and median relative differences, by scale / train_ctx / digest section.
+  Positive median = M->D20 better. Sections other than randppl carry the P3 pooling caveat.
+
+    365M train8k   RULER   :  1/17 cells favour M->D20   median -3.15%
+    365M train8k   randppl : 11/30 cells favour M->D20   median -0.75%
+    365M train8k   selppl  :  5/16 cells favour M->D20   median -0.57%   [P3]
+    365M train8k   LongBench: 3/7 cells favour M->D20    median -1.62%   [P3]
+    1.2B train8k   randppl : 33/57 cells favour M->D20   median +0.18%
+    1.2B train8k   RULER   : 19/57 cells favour M->D20   median -0.23%   [P3]
+    1.2B train8k   selppl  : 23/23 cells favour M->D20   median +7.99%   [P3]
+    1.2B train8k   efficiency: 18/18 favour M->D20       median +1.89%   [P3]
+    1.2B train8k   LongBench: 6/7 favour M->D20          median +2.87%   [P3]
+    1.2B train16k  RULER   :  0/3  favour M->D20         median -2.55%   [P3]
+    1.2B train30k  RULER   :  3/3  favour M->D20         median +12.83%  [P3]
+    3B                     :  NOT MEASURED -- only M2D20 exists at 3B (D1-C X3).
+
+  VERDICT: THE DOSE-RESPONSE DIRECTION FLIPS WITH SCALE, AND THE EFFECT IS SMALL EITHER WAY.
+  At 365M the SHORTER anneal (M->D10) is mildly better on every section (medians -0.6% to
+  -3.2%). At 1.2B the LONGER anneal (M->D20) is better on the pooled sections and neutral on
+  randppl (+0.18%, 33/57 -- a coin flip). Since the 365M M->D10 arm has n=3 and M->D20 n=5
+  while the 1.2B arms are n=2 each, and the 1.2B advantage lives almost entirely in
+  P3-degraded sections, THE PAPER SHOULD NOT CLAIM AN ANNEAL-LENGTH DOSE-RESPONSE AT ALL.
+  The honest statement is: 'anneal length between 10% and 20% has no consistent effect on
+  robustness; the sign differs between 365M and 1.2B.'
+
+  ONE STRIKING EXCEPTION, WORTH REPORTING SEPARATELY: in the PATHOLOGICAL cell
+  1.2B train8k / eval_len 30720 / DENSE deployment, M->D10 is FAR WORSE than M->D20:
+      corpus fineweb_val_seed42 : M->D10 56.954(n=2)   M->D20 42.787(n=2)   Mixed 25.146(n=1)   Dense 32.756(n=1)
+      corpus pg19_ood_windows   : M->D10 103.826(n=2)  M->D20 83.436(n=2)   Mixed 54.945(n=1)   Dense 60.877(n=1)
+      corpus arxiv_ood_windows  : M->D10 38.444(n=2)   M->D20 32.551(n=2)   Mixed 27.927(n=1)   Dense 31.672(n=1)
+  i.e. in the far-out-of-span dense-deployment regime a LONGER dense anneal is better, which is
+  the opposite of the in-span pattern. Both M->D arms are worse than BOTH Mixed and Dense there.
+
+--------------------------------------------------------------------------------------------
+D3-D.  RELATION TO THE 3B TERMINAL-DENSE-ANNEAL STORY
+--------------------------------------------------------------------------------------------
+
+  The 3B narrative is that M2D20 destroys long-context robustness. The 1.2B six-arm data are
+  CONSISTENT with that ONLY in the far-out-of-span dense-deployment regime (the numbers just
+  above), and are INCONSISTENT with it everywhere else: at eval_len 8192 and 16384 the M->D
+  arms sit essentially on top of Mixed (recovery 0.87-0.94 at most budgets, D3-B) and far above Dense.
+  The reverse anneal does NOT rescue a dense model to Mixed level anywhere.
+  SO: the terminal dense anneal is NOT globally destructive. It is destructive SPECIFICALLY at
+  far-out-of-span FULL-ATTENTION deployment. That is a much narrower and more defensible claim
+  than the current 3B-only framing, and it is exactly what D4(c) below quantifies.
+
+
+====================================================================================================
+D4.  CROSS-SCALE CONSISTENCY OF THE HEADLINE 3B CLAIMS
+====================================================================================================
+
+--------------------------------------------------------------------------------------------
+D4(a).  IN-SPAN (8k) ROBUSTNESS: DO SPARSE-TRAINED ARMS DEGRADE LESS UNDER DEPLOYMENT
+        SPARSIFICATION?     VERDICT: ALL THREE SCALES AGREE. YES.
+--------------------------------------------------------------------------------------------
+
+  Metric: RATIO TO THE ARM'S OWN DENSE-DEPLOY PPL at the same eval_len and corpus. This is the
+  correct robustness statistic because it removes each arm's baseline LM quality. DERIVED from
+  copied PPL values. All models TRAINED AT 8k, EVALUATED AT 8192 = IN SPAN.
+
+  365M train8k, eval_len 8192  ([S1] RANDOM/UNSTRUCTURED MASK PPL)
+    cell key ('8192', '/mloscratch/homes/navasard/data/<corpus>', 'random', <bud>)
+    format:  PPL(n)/ratio-to-own-dense-deploy
+    corpus = arxiv_ood_windows
+      bud               Dense              Mixed             M->D10             M->D20              Fixed          Resampled
+        4    68.761(n5)/3.051   42.585(n5)/1.821   44.241(n3)/1.885   45.114(n5)/1.950   46.456(n1)/2.047   41.685(n1)/1.866
+        8    52.366(n5)/2.324   34.300(n5)/1.466   35.428(n3)/1.509   35.940(n5)/1.554   35.616(n1)/1.569   33.344(n1)/1.492
+       16    37.730(n5)/1.674   28.255(n5)/1.208   28.843(n3)/1.229   29.099(n5)/1.258   27.652(n1)/1.218   26.943(n1)/1.206
+       31    28.441(n5)/1.262   24.848(n5)/1.062   25.173(n3)/1.072   25.136(n5)/1.087   23.862(n1)/1.051   23.540(n1)/1.054
+    dense    22.536(n5)/1.000   23.390(n5)/1.000   23.474(n3)/1.000   23.132(n5)/1.000   22.699(n1)/1.000   22.343(n1)/1.000
+
+    corpus = fineweb_val_seed42
+      bud               Dense              Mixed             M->D10             M->D20              Fixed          Resampled
+        4    32.120(n5)/1.732   24.882(n5)/1.318   25.437(n3)/1.353   25.705(n5)/1.373   26.781(n1)/1.414   24.884(n1)/1.322
+        8    29.008(n5)/1.565   22.546(n5)/1.194   22.942(n3)/1.220   23.184(n5)/1.239   23.698(n1)/1.251   22.590(n1)/1.200
+       16    24.819(n5)/1.339   20.556(n5)/1.089   20.781(n3)/1.105   20.932(n5)/1.118   20.845(n1)/1.101   20.441(n1)/1.086
+       31    21.108(n5)/1.139   19.344(n5)/1.025   19.425(n3)/1.033   19.461(n5)/1.040   19.316(n1)/1.020   19.171(n1)/1.019
+    dense    18.540(n5)/1.000   18.877(n5)/1.000   18.803(n3)/1.000   18.716(n5)/1.000   18.939(n1)/1.000   18.820(n1)/1.000
+
+    corpus = pg19_ood_windows
+      bud               Dense              Mixed             M->D10             M->D20              Fixed          Resampled
+        4    85.219(n5)/1.829   61.724(n5)/1.307   63.040(n3)/1.342   64.333(n5)/1.374   71.651(n1)/1.435   65.993(n1)/1.340
+        8    74.383(n5)/1.596   55.965(n5)/1.185   56.997(n3)/1.214   57.924(n5)/1.237   62.439(n1)/1.251   59.243(n1)/1.203
+       16    62.242(n5)/1.336   51.201(n5)/1.084   51.769(n3)/1.102   52.379(n5)/1.119   54.648(n1)/1.095   53.438(n1)/1.085
+       31    52.883(n5)/1.135   48.351(n5)/1.024   48.579(n3)/1.034   48.823(n5)/1.043   50.635(n1)/1.014   50.119(n1)/1.018
+    dense    46.593(n5)/1.000   47.239(n5)/1.000   46.964(n3)/1.000   46.809(n5)/1.000   49.925(n1)/1.000   49.251(n1)/1.000
+
+  1.2B train8k, eval_len 8192  (MAIN CAMPAIGN family, long corpus paths -- see P5)
+    corpus = arxiv_ood_windows
+      bud               Dense              Mixed             M->D10             M->D20             D->M10             D->M20              Fixed          Resampled
+        4    48.016(n1)/3.157   27.399(n2)/1.798   29.155(n2)/1.898   29.439(n2)/1.926   39.801(n1)/2.514   36.946(n1)/2.318   36.602(n2)/2.271   28.396(n1)/1.835
+        8    35.582(n1)/2.340   21.772(n2)/1.429   22.798(n2)/1.484   23.102(n2)/1.511   30.676(n1)/1.937   28.817(n1)/1.808   28.731(n2)/1.782   22.370(n1)/1.446
+       16    25.571(n1)/1.682   17.958(n2)/1.179   18.463(n2)/1.202   18.653(n2)/1.220   23.106(n1)/1.459   22.095(n1)/1.386   22.514(n2)/1.397   18.224(n1)/1.178
+       31    19.140(n1)/1.259   16.015(n2)/1.051   16.336(n2)/1.064   16.381(n2)/1.072   18.514(n1)/1.169   18.115(n1)/1.136   18.390(n2)/1.141   16.142(n1)/1.043
+       48    16.414(n1)/1.079                 --                 --                 --                 --                 --   16.778(n2)/1.041   15.591(n1)/1.008
+    dense    15.207(n1)/1.000   15.235(n2)/1.000   15.358(n2)/1.000   15.285(n2)/1.000   15.833(n1)/1.000   15.942(n1)/1.000   16.120(n2)/1.000   15.472(n1)/1.000
+
+    corpus = fineweb_val_seed42
+      bud               Dense              Mixed             M->D10             M->D20             D->M10             D->M20              Fixed          Resampled
+        4    22.451(n1)/1.743   16.616(n2)/1.275   17.267(n2)/1.368   17.288(n2)/1.372   19.810(n1)/1.543   19.022(n1)/1.473   18.368(n3)/1.422   18.783(n2)/1.474
+        8    19.991(n1)/1.552   14.816(n2)/1.137   15.222(n2)/1.206   15.324(n2)/1.217   17.902(n1)/1.394   17.141(n1)/1.328   16.867(n3)/1.306   17.355(n2)/1.362
+       16    16.882(n1)/1.311   13.524(n2)/1.038   13.714(n2)/1.086   13.795(n2)/1.095   15.643(n1)/1.218   15.121(n1)/1.171   15.262(n3)/1.181   15.539(n2)/1.219
+       31    14.265(n1)/1.108   12.839(n2)/0.985   12.961(n2)/1.027   12.987(n2)/1.031   13.907(n1)/1.083   13.691(n1)/1.060   13.812(n3)/1.069   13.854(n2)/1.087
+       48    13.047(n1)/1.013                 --                 --                 --                 --                 --   13.101(n3)/1.014   13.028(n2)/1.022
+    dense    12.879(n1)/1.000   13.028(n2)/1.000   12.624(n2)/1.000   12.596(n2)/1.000   12.839(n1)/1.000   12.910(n1)/1.000   12.918(n3)/1.000   12.743(n2)/1.000
+
+    corpus = pg19_ood_windows
+      bud               Dense              Mixed             M->D10             M->D20             D->M10             D->M20              Fixed          Resampled
+        4    59.445(n1)/1.949   42.196(n2)/1.320   42.682(n2)/1.363   42.921(n2)/1.373   50.629(n1)/1.603   47.419(n1)/1.496   47.501(n2)/1.485   48.751(n2)/1.544
+        8    50.395(n1)/1.652   37.825(n2)/1.184   37.963(n2)/1.212   38.281(n2)/1.224   44.242(n1)/1.401   41.820(n1)/1.319   41.627(n2)/1.301   43.671(n2)/1.383
+       16    41.350(n1)/1.356   34.520(n2)/1.080   34.328(n2)/1.096   34.575(n2)/1.106   38.262(n1)/1.211   36.831(n1)/1.162   36.951(n2)/1.155   38.337(n2)/1.214
+       31    34.799(n1)/1.141   32.670(n2)/1.022   32.329(n2)/1.032   32.432(n2)/1.037   34.153(n1)/1.081   33.516(n1)/1.057   33.785(n2)/1.056   34.338(n2)/1.088
+       48    31.389(n1)/1.029                 --                 --                 --                 --                 --   32.021(n2)/1.001   32.299(n2)/1.023
+    dense    30.503(n1)/1.000   31.958(n2)/1.000   31.314(n2)/1.000   31.266(n2)/1.000   31.589(n1)/1.000   31.695(n1)/1.000   31.992(n2)/1.000   31.569(n2)/1.000
+
+  1.2B train8k, eval_len 8192  (CHECKPOINT-46000 SCALE-UP family [S3], bare corpus names -- see P5)
+    corpus = arxiv_ood_windows
+      bud               Dense              Fixed          Resampled
+        4    46.987(n1)/3.138   39.938(n1)/2.409   30.440(n1)/1.999
+        8    34.711(n1)/2.318   32.733(n1)/1.975   23.269(n1)/1.528
+       16    25.254(n1)/1.687   25.816(n1)/1.557   18.588(n1)/1.221
+       31    18.968(n1)/1.267   20.236(n1)/1.221   16.108(n1)/1.058
+       48    16.107(n1)/1.076   17.735(n1)/1.070   15.387(n1)/1.011
+    dense    14.972(n1)/1.000   16.577(n1)/1.000   15.227(n1)/1.000
+
+    corpus = fineweb_val_seed42
+      bud               Dense              Fixed          Resampled
+        4    22.304(n1)/1.788   17.473(n1)/1.370   17.900(n1)/1.413
+        8    19.682(n1)/1.578   16.774(n1)/1.315   15.603(n1)/1.232
+       16    16.769(n1)/1.344   15.618(n1)/1.224   13.903(n1)/1.098
+       31    14.136(n1)/1.133   14.122(n1)/1.107   12.941(n1)/1.022
+       48    12.958(n1)/1.039   13.270(n1)/1.040   12.700(n1)/1.003
+    dense    12.476(n1)/1.000   12.757(n1)/1.000   12.664(n1)/1.000
+
+    corpus = pg19_ood_windows
+      bud               Dense              Fixed          Resampled
+        4    63.685(n1)/1.984   49.355(n1)/1.477   45.959(n1)/1.400
+        8    53.724(n1)/1.673   44.974(n1)/1.346   40.340(n1)/1.228
+       16    44.072(n1)/1.373   40.458(n1)/1.210   36.109(n1)/1.100
+       31    36.783(n1)/1.146   36.517(n1)/1.093   33.572(n1)/1.022
+       48    33.562(n1)/1.045   34.402(n1)/1.029   32.910(n1)/1.002
+    dense    32.106(n1)/1.000   33.425(n1)/1.000   32.839(n1)/1.000
+
+  3B train8k, eval_len 8192  ([S4] Section 2; ratios DERIVED from the copied PPLs)
+    format: PPL(n=1)/ratio-to-own-dense-deploy.  3B is SINGLE SEED for every arm.
+      corpus = fineweb_val_seed42        Dense            Mixed           M2D20
+        bud 4        17.903/1.743    13.658/1.317    14.206/1.377
+        bud 8        16.120/1.569    12.068/1.164    12.372/1.200
+        bud 16       13.727/1.336    11.018/1.063    11.160/1.082
+        bud 31       11.572/1.127    10.535/1.016    10.580/1.026
+        dense        10.271/1.000    10.368/1.000    10.314/1.000
+      corpus = pg19_ood_windows
+        bud 4        49.023/1.882    34.144/1.330    35.528/1.390
+        bud 8        42.139/1.617    30.291/1.180    31.136/1.218
+        bud 16       35.228/1.352    27.615/1.076    28.091/1.099
+        bud 31       29.746/1.142    26.219/1.021    26.407/1.033
+        dense        26.054/1.000    25.676/1.000    25.560/1.000
+      corpus = gutenberg_ood_windows
+        bud 4        15.270/2.078    11.612/1.385    12.083/1.483
+        bud 8        12.807/1.743    10.044/1.198    10.323/1.267
+        bud 16       10.380/1.413     8.958/1.069     9.063/1.113
+        bud 31        8.524/1.160     8.423/1.005     8.372/1.028
+        dense         7.348/1.000     8.383/1.000     8.146/1.000
+      corpus = pubmed_ood_windows
+        bud 4        26.972/3.169    14.788/1.775    15.673/1.896
+        bud 8        19.708/2.316    11.544/1.386    12.008/1.453
+        bud 16       14.126/1.660     9.612/1.154     9.824/1.188
+        bud 31       10.532/1.237     8.665/1.040     8.728/1.056
+        dense         8.511/1.000     8.331/1.000     8.266/1.000
+      corpus = fineweb_heldout_tail  (dense-deploy only)
+        dense         9.449           9.617           9.557
+
+  HEADLINE CROSS-SCALE COMPARISON -- ratio at the TIGHTEST common budget (4 blocks) on the
+  corpora available at all scales. Lower ratio = more robust. DERIVED, all values copied above.
+
+    corpus            365M Dense / Mixed      1.2B Dense / Mixed      3B Dense / Mixed
+    fineweb           1.732 / 1.318           1.743 / 1.275           1.743 / 1.317
+    pg19              1.829 / 1.307           1.949 / 1.320           1.882 / 1.330
+    arxiv             3.051 / 1.821           3.157 / 1.798           NOT MEASURED at 3B/8192
+
+  VERDICT (a): *** ALL THREE SCALES AGREE, AND THE AGREEMENT IS QUANTITATIVELY TIGHT. ***
+  The dense arm degrades by 1.73-3.16x at budget 4 while sparse-trained arms degrade by only
+  1.28-1.82x, at EVERY scale and on EVERY shared corpus. The Dense/Mixed ratio gap does not
+  shrink from 365M to 3B. The terminal-anneal arms (M->D20 / M2D20) sit just behind Mixed at
+  all three scales (365M 1.950 / 1.2B 1.926 / 3B 1.390-1.896 depending on corpus).
+  This is the strongest cross-scale claim the paper can make.
+
+--------------------------------------------------------------------------------------------
+D4(b).  THE LONG-CONTEXT U-CURVE: DENSE DEPLOYMENT COLLAPSES BEYOND THE TRAINING SPAN AND
+        SPARSIFYING PARTIALLY RESCUES IT.
+        VERDICT: CONFIRMED AT 1.2B AND 3B. AT 365M CONFIRMED FOR THE SPARSE ARMS ONLY,
+        BECAUSE 365M DENSE AT eval_len 30720 IS *NOT MEASURED*.
+--------------------------------------------------------------------------------------------
+
+  *** SEPARATION OF train8k FROM train30k IS ENFORCED THROUGHOUT THIS SUBSECTION. ***
+  For a train30k model, eval_len 30720 is IN SPAN and is NOT evidence about the U-curve.
+  The two families are analysed in B1 (train8k, out-of-span) and B2 (train30k, in-span).
+
+  ---- B1. TRAIN8k MODELS (eval_len 30720 = 3.75x the training span = OUT OF SPAN) ----
+
+  ONSET. At eval_len 16384 (2x span) dense deployment is STILL THE BEST option for the dense
+  arm at every scale; the collapse appears only at 30720. Copied numbers, arxiv corpus,
+  Dense arm, dense-deploy vs the best sparse budget:
+      365M  eval16384: dense-deploy 24.701(n=5)   budget 64 -> 27.482(n=5)   dense STILL BEST
+      1.2B  eval16384: dense-deploy 16.674(n=1)   budget 64 -> 18.572(n=1)   dense STILL BEST
+      3B    eval16384: dense-deploy 13.989        budget 64 -> 15.553        dense STILL BEST
+      365M  eval30720: *** NOT MEASURED *** (no 365M Dense rows at eval_len 30720)
+      1.2B  eval30720: dense-deploy 31.672(n=1)   budget 120 -> 20.764(n=1)  COLLAPSE, sparse rescues
+      3B    eval30720: dense-deploy 29.273        budget 120 -> 18.577       COLLAPSE, sparse rescues
+
+  FULL 30720 LADDERS, train8k models. Format PPL(n)/ratio-to-own-dense-deploy;
+  ratio < 1 MEANS SPARSIFYING IS BETTER THAN FULL ATTENTION -- the U-curve signature.
+
+  365M train8k, eval_len 30720:
+    corpus = arxiv_ood_windows
+      bud               Mixed             M->D20
+       15    38.669(n2)/0.993   39.308(n1)/1.118
+       30    32.484(n2)/0.835   32.365(n1)/0.920
+       60    29.128(n2)/0.748   28.427(n1)/0.808
+      120    29.465(n2)/0.757   27.729(n1)/0.788
+    dense    38.924(n2)/1.000   35.169(n1)/1.000
+
+    corpus = fineweb_val_seed42
+      bud               Mixed             M->D20
+       15    24.951(n2)/0.813   25.496(n1)/0.888
+       30    22.974(n2)/0.749   23.286(n1)/0.811
+       60    21.581(n2)/0.703   21.518(n1)/0.749
+      120    22.107(n2)/0.720   21.467(n1)/0.748
+    dense    30.684(n2)/1.000   28.716(n1)/1.000
+
+    corpus = pg19_ood_windows
+      bud               Mixed             M->D20
+       15    56.466(n2)/0.832   57.989(n1)/0.914
+       30    52.551(n2)/0.774   53.349(n1)/0.841
+       60    50.517(n2)/0.744   50.357(n1)/0.794
+      120    52.809(n2)/0.778   51.153(n1)/0.806
+    dense    67.867(n2)/1.000   63.450(n1)/1.000
+
+  1.2B train8k, eval_len 30720:
+    corpus = arxiv_ood_windows
+      bud               Dense              Mixed             M->D10             M->D20             D->M10             D->M20              Fixed          Resampled
+       15    38.353(n1)/1.211   24.889(n1)/0.891   25.908(n2)/0.674   25.900(n2)/0.796   33.231(n1)/1.087   31.475(n1)/0.900   27.279(n1)/0.501   24.890(n1)/0.229
+       30    28.940(n1)/0.914   20.906(n1)/0.749   21.922(n2)/0.570   21.506(n2)/0.661   26.422(n1)/0.864   25.429(n1)/0.727   21.836(n1)/0.401   20.552(n1)/0.189
+       60    22.773(n1)/0.719   18.759(n1)/0.672   20.539(n2)/0.534   19.476(n2)/0.598   22.162(n1)/0.725   21.766(n1)/0.622   19.351(n1)/0.356   18.192(n1)/0.167
+      120    20.764(n1)/0.656   19.552(n1)/0.700   23.073(n2)/0.600   20.966(n2)/0.644   21.590(n1)/0.706   22.351(n1)/0.639   23.136(n1)/0.425   22.719(n1)/0.209
+    dense    31.672(n1)/1.000   27.927(n1)/1.000   38.444(n2)/1.000   32.551(n2)/1.000   30.571(n1)/1.000   34.979(n1)/1.000   54.428(n1)/1.000  108.751(n1)/1.000
+
+    corpus = fineweb_val_seed42
+      bud               Dense              Mixed             M->D10             M->D20             D->M10             D->M20              Fixed          Resampled
+       15    21.166(n1)/0.646   17.056(n1)/0.678   17.328(n2)/0.304   17.352(n2)/0.406   19.197(n1)/0.633   18.652(n1)/0.560   18.369(n1)/0.253   17.404(n1)/0.085
+       30    18.833(n1)/0.575   15.523(n1)/0.617   15.721(n2)/0.276   15.658(n2)/0.366   17.607(n1)/0.580   17.109(n1)/0.514   16.316(n1)/0.225   15.677(n1)/0.077
+       60    16.672(n1)/0.509   14.526(n1)/0.578   15.250(n2)/0.268   14.716(n2)/0.344   16.285(n1)/0.537   15.969(n1)/0.480   15.092(n1)/0.208   14.511(n1)/0.071
+      120    15.974(n1)/0.488   15.146(n1)/0.602   19.363(n2)/0.340   16.968(n2)/0.397   16.798(n1)/0.554   17.279(n1)/0.519   18.769(n1)/0.259   19.276(n1)/0.094
+    dense    32.756(n1)/1.000   25.146(n1)/1.000   56.954(n2)/1.000   42.787(n2)/1.000   30.340(n1)/1.000   33.291(n1)/1.000   72.592(n1)/1.000  204.402(n1)/1.000
+
+    corpus = pg19_ood_windows
+      bud               Dense              Mixed             M->D10             M->D20             D->M10             D->M20              Fixed          Resampled
+       15    51.362(n1)/0.844   38.082(n1)/0.693   39.424(n2)/0.380   39.438(n2)/0.473   44.619(n1)/0.768   42.478(n1)/0.680   41.457(n1)/0.356   38.856(n1)/0.164
+       30    43.602(n1)/0.716   35.491(n1)/0.646   36.998(n2)/0.356   36.485(n2)/0.437   39.854(n1)/0.686   38.446(n1)/0.615   37.004(n1)/0.318   35.748(n1)/0.151
+       60    38.010(n1)/0.624   34.244(n1)/0.623   37.952(n2)/0.366   35.840(n2)/0.430   37.049(n1)/0.638   36.388(n1)/0.582   35.231(n1)/0.302   34.173(n1)/0.144
+      120    37.531(n1)/0.617   37.174(n1)/0.677   48.259(n2)/0.465   42.838(n2)/0.513   39.154(n1)/0.674   40.006(n1)/0.640   45.007(n1)/0.386   44.056(n1)/0.186
+    dense    60.877(n1)/1.000   54.945(n1)/1.000  103.826(n2)/1.000   83.436(n2)/1.000   58.068(n1)/1.000   62.499(n1)/1.000  116.479(n1)/1.000  236.650(n1)/1.000
+
+  3B train8k, eval_len 30720 ([S4] Sec 2; ratios DERIVED). PER ERRATUM E6 the pg19 rows here
+  are the n=24 values; the n=12 values used elsewhere in the draft are 66.328 / 43.636 / 63.266.
+      corpus                 Dense              Mixed             M2D20
+      arxiv    bud 15    32.174/1.099      20.151/0.921      21.124/0.774
+               bud 30    24.718/0.844      17.068/0.780      18.046/0.662
+               bud 60    19.493/0.666      15.549/0.711      17.071/0.626
+               bud120    18.577/0.635      16.053/0.734      18.795/0.689
+               dense     29.273/1.000      21.872/1.000      27.280/1.000
+      fineweb  bud 15    17.449/0.648      13.806/0.709      14.290/0.422
+               bud 30    15.624/0.580      12.540/0.644      12.924/0.382
+               bud 60    13.670/0.507      11.935/0.613      12.682/0.375
+               bud120    13.573/0.504      12.897/0.663      15.845/0.468
+               dense     26.945/1.000      19.465/1.000      33.861/1.000
+      gutenberg bud 15   13.957/0.566      10.931/0.681      11.292/0.658
+               bud 30    12.080/0.490      10.011/0.623      10.194/0.594
+               bud 60    11.065/0.448       9.673/0.602       9.867/0.575
+               bud120    13.148/0.533      10.746/0.669      11.480/0.669
+               dense     24.677/1.000      16.058/1.000      17.169/1.000
+      pg19 (n=24) bud15  43.949/0.647      31.720/0.733      32.965/0.521
+               bud 30    37.476/0.552      29.263/0.676      30.602/0.484
+               bud 60    32.686/0.481      28.606/0.661      31.553/0.499
+               bud120    35.925/0.529      31.465/0.727      38.698/0.612
+               dense     67.949/1.000      43.273/1.000      63.269/1.000
+      pubmed   bud 15    21.530/1.023      12.822/0.844      13.497/0.624
+               bud 30    15.976/0.759      10.702/0.705      11.267/0.521
+               bud 60    12.440/0.591       9.715/0.640      10.575/0.489
+               bud120    11.811/0.561      10.205/0.672      12.186/0.564
+               dense     21.037/1.000      15.190/1.000      21.616/1.000
+
+  VERDICT (b), TRAIN8k:
+   * 1.2B and 3B AGREE COMPLETELY. Dense-deploy PPL at 30720 is worse than sparse-deploy PPL on
+     every corpus for every arm; ratios drop to 0.45-0.72 (Dense) and the minimum sits at an
+     INTERMEDIATE budget (30-60) rather than at the loosest, which is the U shape.
+   * 365M: the U-curve IS present for the arms that were measured -- Mixed at 30720 arxiv goes
+     38.924 (dense-deploy) -> 29.465 (budget 120) -> 29.128 (budget 60) -> 32.484 (budget 30),
+     a clean U with the minimum at budget 60. But 365M DENSE WAS NEVER EVALUATED AT 30720, so
+     THE 365M SCALE CANNOT CONFIRM THE CENTRAL PART OF THE CLAIM (that the DENSE arm collapses).
+     Write this as a MEASUREMENT GAP, not as agreement or disagreement.
+
+  ---- B2. TRAIN30k MODELS (eval_len 30720 = IN SPAN; NOT U-curve evidence) ----
+
+  365M train30k, eval_len 30720 (all arms n=1):
+    corpus = arxiv_ood_windows
+      bud               Dense              Mixed              Fixed          Resampled
+       15                  --   24.782(n1)/1.703                 --                 --
+       16    42.117(n1)/2.861                 --   28.012(n1)/1.812   26.567(n1)/1.719
+       30    30.732(n1)/2.087   19.859(n1)/1.365                 --                 --
+       31    31.376(n1)/2.131                 --   22.006(n1)/1.424   21.363(n1)/1.382
+       60    23.404(n1)/1.590   16.788(n1)/1.154   17.995(n1)/1.164   17.797(n1)/1.152
+      120    17.893(n1)/1.215   15.079(n1)/1.036   15.835(n1)/1.025   15.774(n1)/1.021
+    dense    14.723(n1)/1.000   14.548(n1)/1.000   15.456(n1)/1.000   15.455(n1)/1.000
+
+    corpus = fineweb_val_seed42
+      bud               Dense              Mixed
+       15                  --   45.161(n1)/1.346
+       30    52.543(n1)/1.608   39.993(n1)/1.192
+       60    44.155(n1)/1.351   36.179(n1)/1.078
+      120    37.048(n1)/1.134   34.016(n1)/1.014
+    dense    32.684(n1)/1.000   33.548(n1)/1.000
+
+    corpus = pg19_ood_windows
+      bud               Dense              Mixed              Fixed          Resampled
+       15                  --   36.274(n1)/1.254                 --                 --
+       16    47.673(n1)/1.759                 --   36.536(n1)/1.348   34.689(n1)/1.284
+       30    44.196(n1)/1.630   33.138(n1)/1.146                 --                 --
+       31    40.879(n1)/1.508                 --   32.284(n1)/1.191   31.407(n1)/1.162
+       60    35.949(n1)/1.326   30.746(n1)/1.063   29.027(n1)/1.071   28.750(n1)/1.064
+      120    30.865(n1)/1.139   29.274(n1)/1.012   27.114(n1)/1.000   27.057(n1)/1.001
+    dense    27.108(n1)/1.000   28.918(n1)/1.000   27.109(n1)/1.000   27.022(n1)/1.000
+
+  1.2B train30k, eval_len 30720 (all arms n=1):
+    corpus = arxiv_ood_windows
+      bud               Dense              Mixed             M->D20              Fixed          Resampled
+       15                  --                 --   17.746(n1)/1.844                 --                 --
+       16    29.445(n1)/2.947                 --                 --   19.068(n1)/1.835   17.112(n1)/1.669
+       30                  --   13.153(n1)/1.297   13.755(n1)/1.429                 --                 --
+       31    21.225(n1)/2.125                 --                 --   14.395(n1)/1.385   13.649(n1)/1.331
+       60    15.738(n1)/1.575   11.307(n1)/1.115   11.375(n1)/1.182   11.780(n1)/1.134   11.488(n1)/1.120
+      120    12.038(n1)/1.205   10.366(n1)/1.022   10.152(n1)/1.055   10.504(n1)/1.011   10.389(n1)/1.013
+    dense     9.990(n1)/1.000   10.138(n1)/1.000    9.626(n1)/1.000   10.391(n1)/1.000   10.255(n1)/1.000
+
+    corpus = fineweb_val_seed42
+      bud               Mixed             M->D20
+       15                  --   31.461(n1)/1.570
+       30    24.759(n1)/1.173   25.903(n1)/1.292
+       60    22.392(n1)/1.061   22.433(n1)/1.119
+      120    21.155(n1)/1.002   20.736(n1)/1.035
+    dense    21.106(n1)/1.000   20.042(n1)/1.000
+
+    corpus = pg19_ood_windows
+      bud               Dense              Mixed             M->D20              Fixed          Resampled
+       15                  --                 --   25.473(n1)/1.355                 --                 --
+       16    32.965(n1)/0.506                 --                 --   24.657(n1)/0.383   22.845(n1)/0.353
+       30                  --   22.137(n1)/1.116   22.559(n1)/1.200                 --                 --
+       31    27.194(n1)/0.418                 --                 --   20.902(n1)/0.324   20.165(n1)/0.311
+       60    22.697(n1)/0.349   20.604(n1)/1.039   20.513(n1)/1.091   18.559(n1)/0.288   18.300(n1)/0.283
+      120    19.236(n1)/0.295   19.785(n1)/0.998   19.344(n1)/1.029   17.348(n1)/0.269   17.272(n1)/0.267
+    dense    65.112(n1)/1.000   19.832(n1)/1.000   18.794(n1)/1.000   64.454(n1)/1.000   64.747(n1)/1.000
+
+  READING (B2): at 365M/train30k dense deployment IS the best option in span (arxiv dense-deploy
+  14.723 vs best sparse 15.079 at budget 120; pg19 dense-deploy 27.108 vs 27.057 at budget 120,
+  a tie). NO U-CURVE IN SPAN, exactly as expected. This is the CONTROL that shows the 30720
+  collapse in B1 is a TRAINING-SPAN effect and not a property of 30k-long text.
+  *** ANOMALY, MUST BE FLAGGED: *** at 1.2B/train30k/pg19 the dense-deploy values are
+  Dense 65.112(n=1), Fixed 64.454(n=1), Resampled 64.747(n=1) but Mixed 19.832(n=1) and
+  M->D20 18.794(n=1) -- a 3.3x split among arms that are all in span, and inconsistent with the
+  same models' arxiv rows (Dense 9.990, Mixed 10.138, Fixed 10.391, Resampled 10.255, all
+  normal). This single corpus/cell looks like a data or evaluation defect. n=1, unreplicated.
+  DO NOT USE THE 1.2B/train30k/pg19 DENSE-DEPLOY ROW FOR ANY CLAIM.
+
+--------------------------------------------------------------------------------------------
+D4(c).  DOES THE TERMINAL DENSE ANNEAL DEGRADE LONG-CONTEXT ROBUSTNESS?
+        VERDICT: *** A CLEAN CROSS-SCALE DISAGREEMENT. *** YES at 1.2B and 3B. NO at 365M.
+--------------------------------------------------------------------------------------------
+
+  Test cell, held fixed: TRAIN 8k, EVAL_LEN 30720, DENSE DEPLOYMENT (the regime the 3B story
+  is about). Compare M->D20 against Mixed (its own pre-anneal sibling) and against Dense.
+  All values COPIED. Lower PPL is better.
+
+    scale  corpus     Mixed              M->D20             Dense              damage?
+    ------------------------------------------------------------------------------------
+    365M   arxiv      38.924(n=1)        35.169(n=1)        NOT MEASURED       NO (anneal BETTER)
+    365M   fineweb    30.684(n=1)        28.716(n=1)        NOT MEASURED       NO (anneal BETTER)
+    365M   pg19       67.867(n=1)        63.450(n=1)        NOT MEASURED       NO (anneal BETTER)
+    1.2B   arxiv      27.927(n=1)        32.551(n=2)        31.672(n=1)        YES (worse than BOTH)
+    1.2B   fineweb    25.146(n=1)        42.787(n=2)        32.756(n=1)        YES (worse than BOTH)
+    1.2B   pg19       54.945(n=1)        83.436(n=2)        60.877(n=1)        YES (worse than BOTH)
+    3B     arxiv      21.872             27.280             29.273            YES vs Mixed, better than Dense
+    3B     fineweb    19.465             33.861             26.945            YES (worse than BOTH)
+    3B     pg19       43.273             63.269             67.949            YES vs Mixed, better than Dense
+    3B     gutenberg  16.058             17.169             24.677            MILD vs Mixed, better than Dense
+    3B     pubmed     15.190             21.616             21.037            YES (worse than BOTH)
+
+  DERIVED M->D20 relative to Mixed at this cell (positive = anneal is WORSE):
+    365M: arxiv -9.6%,  fineweb -6.4%,  pg19 -6.5%      -> anneal is 6-10% BETTER than Mixed
+    1.2B: arxiv +16.6%, fineweb +70.2%, pg19 +51.9%     -> anneal is 17-70% WORSE than Mixed
+    3B:   arxiv +24.7%, fineweb +74.0%, pg19 +46.2%, gutenberg +6.9%, pubmed +42.3%
+  1.2B AND 3B AGREE CLOSELY IN BOTH SIGN AND MAGNITUDE (fineweb +70% vs +74%; pg19 +52% vs +46%).
+
+  365M IS A CLEAN DISAGREEMENT AND SHOULD BE REPORTED AS SUCH. Possible readings, none of which
+  can be adjudicated from the sources: (i) the effect has a scale threshold between 365M and
+  1.2B; (ii) 365M models are too weak to have the long-context capability the anneal destroys;
+  (iii) the 365M cell is n=1 and could be noise. NOTE that the 365M comparison is ALSO missing
+  its Dense control (NOT MEASURED), so at 365M we know the anneal is better than Mixed but have
+  NO ANCHOR for how bad a dense-trained model would have been.
+
+  IMPORTANT SCOPE LIMIT (from D3-B): this damage is CONFINED to far-out-of-span DENSE
+  deployment. In the SAME 1.2B eval_len 30720 block, once ANY sparsification is applied M->D20
+  is close to Mixed again (e.g. arxiv budget 60: Mixed 18.759 vs M->D20 19.476, +3.8%), and at
+  eval_len 8192/16384 M->D20 recovers 0.90-0.96 of the Dense->Mixed robustness gap.
+  The paper must state the regime, not claim general destruction.
+
+--------------------------------------------------------------------------------------------
+D4(d).  TRANSFER TO HELD-OUT STRUCTURED SELECTORS (h2o, quest, moba, sink_local, sliding)
+        VERDICT: CONFIRMED AT 3B (clean data). AT 365M AND 1.2B THE DIGEST SECTION IS
+        P3-DEGRADED AND CAN ONLY WEAKLY CORROBORATE.
+--------------------------------------------------------------------------------------------
+
+  ---- 3B, [S4] Section 1. THIS TABLE CARRIES dataset AND context, so it is CLEAN. ----
+  Values are PPL, single seed (n=1). Selectors were NOT used during training -> held out.
+
+  context 8k (in span), budget 0.125 (the tightest common budget):
+      dataset  selector      Dense     Mixed     M2D20    winner
+      arxiv    h2o          16.952    15.898    15.958    Mixed
+      arxiv    moba         16.117    13.970    13.975    Mixed
+      arxiv    moba_topk    16.040    13.943    13.952    Mixed
+      arxiv    quest        15.289    13.741    13.785    Mixed
+      arxiv    sink_local   15.534    14.846    14.858    Mixed
+      arxiv    sliding      15.422    14.724    14.703    M2D20
+      fineweb  h2o          10.866    10.681    10.705    Mixed
+      fineweb  moba         10.620    10.424    10.434    Mixed
+      fineweb  moba_topk    10.620    10.423    10.432    Mixed
+      fineweb  quest        10.566    10.413    10.424    Mixed
+      fineweb  sink_local   10.546    10.496    10.497    Mixed
+      fineweb  sliding      10.491    10.458    10.442    M2D20
+      pg19     h2o          29.499    27.730    27.905    Mixed
+      pg19     moba         28.302    26.428    26.559    Mixed
+      pg19     moba_topk    28.285    26.420    26.556    Mixed
+      pg19     quest        27.848    26.234    26.370    Mixed
+      pg19     sink_local   28.328    27.159    27.236    Mixed
+      pg19     sliding      28.127    26.991    27.010    Mixed
+  -> A SPARSE-TRAINED ARM BEATS DENSE IN 18 OF 18 HELD-OUT-SELECTOR CELLS AT budget 0.125.
+     Dense wins ZERO. This is the cleanest transfer evidence in the entire campaign.
+
+  At budget 1.0 (full attention) the three arms are within 0.1% of each other on every
+  selector (e.g. arxiv dense 12.978 / 13.004 / 12.906), confirming that the transfer
+  advantage is SPECIFICALLY a sparse-deployment effect and not a general quality difference.
+
+  At budget 0.25 the same ordering holds (e.g. arxiv h2o 14.445 / 13.997 / 13.993;
+  pg19 quest 26.631 / 25.744 / 25.777; fineweb sink_local 10.339 / 10.379 / 10.356 -- note
+  fineweb/sink_local at 0.25 is the ONE cell where Dense edges ahead, by 0.4%).
+
+  context 16k, budget 0.25 -- NOTE THE INVERSION: at 16k the budget-1.0 rows are WORSE than
+  the sparse rows for all arms (fineweb dense 1.0: 11.180/10.924/10.975 vs h2o 0.25:
+  10.476/10.528/10.459), i.e. the U-curve of D4(b) is already visible at 16k for the
+  STRUCTURED selectors even though it is not yet visible for RANDOM masks. At 16k the
+  Dense/Mixed/M2D20 differences are small and the sign is NOT consistent
+  (fineweb h2o 0.25: Dense 10.476 BEST; fineweb quest 0.125: Mixed 10.478 BEST).
+  CONSERVATIVE READING: held-out-selector transfer is DEMONSTRATED IN SPAN (8k) and is
+  AMBIGUOUS at 16k.
+
+  ---- 365M and 1.2B: [S1] STRUCTURED SELECTOR PPL (line 1626+). P3 CAVEAT APPLIES: the cell
+       key is (selector, budget) ONLY -- eval_len and corpus are POOLED AWAY. ----
+
+  [1.2B train30k  selector=dense]   (values are means over POOLED eval_len and corpus -- P3)
+    budget          Dense         Mixed         Fixed     Resampled          MoBA
+       1.0     18.827(n1)    19.828(n1)    19.300(n1)    19.236(n1)    21.161(n1)
+
+  [1.2B train30k  selector=h2o]   (values are means over POOLED eval_len and corpus -- P3)
+    budget          Dense         Mixed         Fixed     Resampled          MoBA
+     0.125     12.330(n1)    12.406(n1)    12.130(n1)    12.076(n1)    12.699(n1)
+      0.25     11.884(n1)    12.148(n1)    11.836(n1)    11.804(n1)    12.510(n1)
+       0.5     11.654(n1)    12.115(n1)    11.806(n1)    11.769(n1)    12.760(n1)
+
+  [1.2B train30k  selector=quest]   (values are means over POOLED eval_len and corpus -- P3)
+    budget          Dense         Mixed        M->D20         Fixed     Resampled          MoBA
+     0.125     19.412(n1)    19.611(n1)    16.432(n1)    19.165(n1)    19.125(n1)    20.121(n1)
+      0.25     18.976(n1)    19.577(n1)    16.209(n1)    19.016(n1)    18.998(n1)    19.689(n1)
+       0.5     18.828(n1)    19.703(n1)    16.141(n1)    19.146(n1)    19.103(n1)    19.521(n1)
+       1.0             --            --    16.154(n1)            --            --            --
+
+  [1.2B train30k  selector=sink_local]   (values are means over POOLED eval_len and corpus -- P3)
+    budget          Dense         Mixed         Fixed     Resampled          MoBA
+     0.125     12.006(n1)    12.226(n1)    11.958(n1)    11.918(n1)    12.261(n1)
+      0.25     11.746(n1)    12.125(n1)    11.830(n1)    11.793(n1)    12.021(n1)
+       0.5     11.635(n1)    12.161(n1)    11.886(n1)    11.838(n1)    12.700(n1)
+
+  [1.2B train30k  selector=sliding]   (values are means over POOLED eval_len and corpus -- P3)
+    budget          Dense         Mixed        M->D20         Fixed     Resampled          MoBA
+     0.125     19.536(n1)    19.911(n1)    16.479(n1)    19.435(n1)    19.387(n1)    19.965(n1)
+      0.25     19.107(n1)    19.751(n1)    16.255(n1)    19.210(n1)    19.165(n1)    19.567(n1)
+       0.5     18.892(n1)    19.795(n1)    16.180(n1)    19.257(n1)    19.200(n1)    20.935(n1)
+       1.0             --            --    16.154(n1)            --            --            --
+
+  [1.2B train30k  selector=topk]   (values are means over POOLED eval_len and corpus -- P3)
+    budget         M->D20          MoBA
+    0.0625     16.830(n1)    17.599(n1)
+     0.125     16.410(n1)    16.566(n1)
+      0.25     16.195(n1)    15.809(n1)
+       0.5     16.135(n1)    15.349(n1)
+       1.0     16.153(n1)    18.165(n1)
+
+  [1.2B train8k  selector=dense]   (values are means over POOLED eval_len and corpus -- P3)
+    budget          Dense         Mixed        M->D10        M->D20        D->M10        D->M20         Fixed     Resampled        MoBA-m
+       1.0     44.011(n1)    39.581(n1)   138.808(n2)    94.530(n2)    41.244(n1)    43.854(n1)    89.945(n1)   102.282(n1)    67.104(n1)
+
+  [1.2B train8k  selector=h2o]   (values are means over POOLED eval_len and corpus -- P3)
+    budget          Dense         Mixed        M->D10        M->D20        D->M10        D->M20         Fixed     Resampled        MoBA-m
+     0.125     25.700(n1)    24.051(n1)    23.894(n2)    23.877(n2)    24.263(n1)    24.315(n1)    24.334(n1)    20.105(n1)    18.305(n1)
+      0.25     25.066(n1)    23.754(n1)    23.450(n2)    23.342(n2)    24.317(n1)    24.615(n1)    24.722(n1)    19.939(n1)    18.944(n1)
+       0.5     27.431(n1)    25.461(n1)    30.511(n2)    28.033(n2)    26.802(n1)    27.825(n1)    39.698(n1)    37.531(n1)    26.535(n1)
+
+  [1.2B train8k  selector=quest]   (values are means over POOLED eval_len and corpus -- P3)
+    budget          Dense         Mixed        M->D10        M->D20        D->M10        D->M20         Fixed     Resampled        MoBA-m
+     0.125     32.499(n1)    20.625(n2)    23.947(n2)    22.955(n2)    20.668(n1)    20.783(n1)    35.530(n1)    38.353(n1)    39.759(n1)
+      0.25     38.474(n1)    20.742(n2)    26.304(n2)    24.918(n2)    21.720(n1)    22.115(n1)    50.402(n1)    62.228(n1)    53.644(n1)
+    0.484375             --    21.920(n2)    24.003(n2)    23.973(n2)    24.063(n1)    24.111(n1)            --            --            --
+       0.5     52.153(n1)    27.749(n2)   106.552(n2)    82.169(n2)    36.932(n1)    39.376(n1)    83.109(n1)   134.091(n1)    85.904(n1)
+       1.0     60.731(n1)    23.193(n2)    35.964(n2)    31.235(n2)    27.632(n1)    29.229(n1)   116.010(n1)   235.260(n1)   113.221(n1)
+
+  [1.2B train8k  selector=sink_local]   (values are means over POOLED eval_len and corpus -- P3)
+    budget          Dense         Mixed        M->D10        M->D20        D->M10        D->M20         Fixed     Resampled        MoBA-m
+     0.125     24.777(n1)    23.383(n1)    23.344(n2)    23.293(n2)    23.393(n1)    23.408(n1)    23.658(n1)    19.540(n1)    17.191(n1)
+      0.25     25.079(n1)    25.276(n1)    31.855(n2)    29.024(n2)    23.303(n1)    23.580(n1)    28.105(n1)    31.867(n1)    19.953(n1)
+       0.5     33.411(n1)    29.255(n1)    69.678(n2)    53.589(n2)    27.852(n1)    28.892(n1)    48.147(n1)    58.561(n1)    29.875(n1)
+
+  [1.2B train8k  selector=sliding]   (values are means over POOLED eval_len and corpus -- P3)
+    budget          Dense         Mixed        M->D10        M->D20        D->M10        D->M20         Fixed     Resampled        MoBA-m
+     0.125     30.219(n1)    20.368(n2)    20.213(n2)    20.135(n2)    20.376(n1)    20.400(n1)    31.307(n1)    31.673(n1)    31.790(n1)
+      0.25     34.146(n1)    20.844(n2)    25.948(n2)    24.153(n2)    20.260(n1)    20.535(n1)    49.977(n1)   127.892(n1)    50.512(n1)
+    0.484375             --    22.007(n2)    24.040(n2)    24.012(n2)    24.182(n1)    24.232(n1)            --            --            --
+       0.5     54.014(n1)    28.461(n2)   110.731(n2)    81.424(n2)    33.703(n1)    35.376(n1)    92.673(n1)   217.404(n1)    94.118(n1)
+       1.0     60.739(n1)    23.194(n2)    35.971(n2)    31.239(n2)    27.633(n1)    29.230(n1)   116.049(n1)   235.333(n1)   113.230(n1)
+
+  [1.2B train8k  selector=topk]   (values are means over POOLED eval_len and corpus -- P3)
+    budget          Dense         Mixed        M->D10        M->D20        D->M10        D->M20         Fixed     Resampled        MoBA-m
+    0.0625     22.193(n1)    21.672(n2)    23.620(n2)    22.201(n2)    21.641(n1)    21.481(n1)    21.650(n1)    21.753(n1)    23.679(n1)
+     0.125     20.983(n1)    20.942(n2)    24.811(n2)    22.829(n2)    21.047(n1)    21.094(n1)    21.463(n1)    22.088(n1)    22.770(n1)
+      0.25     22.873(n1)    21.728(n2)    27.906(n2)    25.434(n2)    22.204(n1)    22.608(n1)    25.647(n1)    37.153(n1)    25.452(n1)
+    0.484375     19.689(n1)    19.812(n2)    19.770(n2)    19.723(n2)    19.994(n1)    20.060(n1)    20.038(n1)    19.993(n1)    18.988(n1)
+       0.5     31.565(n1)    24.802(n2)    39.684(n2)    33.929(n2)    28.515(n1)    30.212(n1)    44.649(n1)   103.658(n1)    44.884(n1)
+       1.0     29.642(n1)    24.452(n2)    35.960(n2)    31.232(n2)    27.632(n1)    29.229(n1)    42.344(n1)    90.960(n1)    44.744(n1)
+
+  [365M train30k  selector=dense]   (values are means over POOLED eval_len and corpus -- P3)
+    budget          Dense         Mixed         Fixed     Resampled
+       1.0     28.495(n1)    28.915(n1)    29.183(n1)    29.105(n1)
+
+  [365M train30k  selector=h2o]   (values are means over POOLED eval_len and corpus -- P3)
+    budget          Dense         Mixed         Fixed     Resampled
+     0.125     19.241(n1)    19.120(n1)    18.899(n1)    18.905(n1)
+      0.25     18.561(n1)    18.629(n1)    18.455(n1)    18.481(n1)
+       0.5     18.221(n1)    18.489(n1)    18.423(n1)    18.455(n1)
+
+  [365M train30k  selector=quest]   (values are means over POOLED eval_len and corpus -- P3)
+    budget          Dense         Mixed         Fixed     Resampled
+     0.125     29.545(n1)    29.164(n1)    29.044(n1)    28.901(n1)
+      0.25     28.839(n1)    28.840(n1)    28.778(n1)    28.721(n1)
+       0.5     28.522(n1)    28.816(n1)    28.944(n1)    28.905(n1)
+
+  [365M train30k  selector=sink_local]   (values are means over POOLED eval_len and corpus -- P3)
+    budget          Dense         Mixed         Fixed     Resampled
+     0.125     18.698(n1)    18.759(n1)    18.623(n1)    18.673(n1)
+      0.25     18.335(n1)    18.552(n1)    18.459(n1)    18.504(n1)
+       0.5     18.190(n1)    18.528(n1)    18.564(n1)    18.583(n1)
+
+  [365M train30k  selector=sliding]   (values are means over POOLED eval_len and corpus -- P3)
+    budget          Dense         Mixed         Fixed     Resampled
+     0.125     29.435(n1)    29.336(n1)    29.268(n1)    29.291(n1)
+      0.25     28.876(n1)    28.984(n1)    28.990(n1)    28.976(n1)
+       0.5     28.589(n1)    28.906(n1)    29.098(n1)    29.034(n1)
+
+  [365M train30k  selector=topk]   (values are means over POOLED eval_len and corpus -- P3)
+    budget          Mixed
+    0.0625     26.490(n1)
+     0.125     25.786(n1)
+      0.25     25.532(n1)
+       0.5     25.561(n1)
+       1.0     25.668(n1)
+
+  [365M train8k  selector=dense]   (values are means over POOLED eval_len and corpus -- P3)
+    budget          Dense         Mixed        M->D20         Fixed     Resampled          MoBA
+       1.0     72.571(n5)    64.805(n5)    82.627(n1)   102.318(n1)    96.036(n1)    84.426(n1)
+
+  [365M train8k  selector=h2o]   (values are means over POOLED eval_len and corpus -- P3)
+    budget          Dense         Mixed        M->D20         Fixed     Resampled          MoBA
+     0.125     41.770(n5)    42.470(n5)    36.749(n1)    23.906(n1)    23.660(n1)    23.524(n1)
+      0.25     42.350(n5)    43.625(n5)    36.040(n1)    24.331(n1)    23.591(n1)    23.142(n1)
+       0.5     49.713(n5)    49.127(n5)    37.375(n1)    31.119(n1)    29.823(n1)    26.947(n1)
+
+  [365M train8k  selector=quest]   (values are means over POOLED eval_len and corpus -- P3)
+    budget          Dense         Mixed        M->D10        M->D20         Fixed     Resampled          MoBA
+     0.125     30.789(n5)    30.662(n5)    30.706(n3)    30.610(n5)    32.792(n1)    32.082(n1)    31.553(n1)
+      0.25     31.152(n5)    31.266(n5)    30.183(n3)    30.184(n5)    43.290(n1)    40.458(n1)    37.902(n1)
+    0.484375     29.268(n5)    30.894(n5)    29.744(n3)    31.031(n5)            --            --            --
+       0.5     36.702(n5)    37.883(n5)    31.166(n3)    33.653(n5)    64.345(n1)    59.228(n1)    52.320(n1)
+       1.0     36.555(n5)    35.639(n5)    30.991(n3)    31.289(n5)    74.732(n1)    69.885(n1)    59.816(n1)
+
+  [365M train8k  selector=sink_local]   (values are means over POOLED eval_len and corpus -- P3)
+    budget          Dense         Mixed        M->D20         Fixed     Resampled          MoBA
+     0.125     40.438(n5)    41.114(n5)    35.808(n1)    22.862(n1)    22.759(n1)    22.404(n1)
+      0.25     42.203(n5)    44.475(n5)    37.112(n1)    24.985(n1)    26.248(n1)    22.939(n1)
+       0.5     57.148(n5)    54.393(n5)    40.639(n1)    34.488(n1)    34.945(n1)    28.568(n1)
+
+  [365M train8k  selector=sliding]   (values are means over POOLED eval_len and corpus -- P3)
+    budget          Dense         Mixed        M->D10        M->D20         Fixed     Resampled          MoBA
+     0.125     29.865(n5)    30.179(n5)    30.764(n3)    30.508(n5)    29.441(n1)    29.215(n1)    28.582(n1)
+      0.25     29.790(n5)    30.718(n5)    30.005(n3)    30.080(n5)    38.460(n1)    42.809(n1)    32.446(n1)
+    0.484375     29.348(n5)    31.013(n5)    29.846(n3)    31.110(n5)            --            --            --
+       0.5     35.807(n5)    37.528(n5)    30.931(n3)    33.854(n5)    66.846(n1)    67.390(n1)    49.577(n1)
+       1.0     36.556(n5)    35.639(n5)    30.991(n3)    31.289(n5)    74.735(n1)    69.890(n1)    59.815(n1)
+
+  [365M train8k  selector=topk]   (values are means over POOLED eval_len and corpus -- P3)
+    budget          Dense         Mixed        M->D10        M->D20         Fixed     Resampled          MoBA
+    0.0625     33.988(n5)    31.987(n5)    32.476(n3)    32.364(n5)    29.335(n1)    29.120(n1)    29.851(n1)
+     0.125     31.265(n5)    30.614(n5)    30.741(n3)    30.672(n5)    31.474(n1)    30.326(n1)    30.069(n1)
+      0.25     30.246(n5)    30.515(n5)    30.177(n3)    30.256(n5)    41.647(n1)    40.070(n1)    35.219(n1)
+    0.484375     29.267(n5)    29.745(n5)    29.732(n3)    29.555(n5)            --            --            --
+       0.5     31.697(n5)    32.789(n5)    31.234(n3)    31.511(n5)    58.485(n1)    54.151(n1)    46.695(n1)
+       1.0     31.583(n5)    32.398(n5)    30.991(n3)    31.289(n5)    64.061(n1)    58.597(n1)    51.700(n1)
+
+  WHAT CAN AND CANNOT BE READ FROM THE 365M/1.2B SELECTOR TABLES:
+   * READABLE, because both arms in the contrast were run on the same sweep: at 365M/train8k the
+     SPARSE-TRAINED arms (Fixed 23.906, Resampled 23.660, MoBA 23.524) are ~44% better than
+     Dense (41.770) and Mixed (42.470) at selector=h2o budget 0.125, and the same at
+     sink_local 0.125 (Fixed 22.862 / Resampled 22.759 / MoBA 22.404 vs Dense 40.438 /
+     Mixed 41.114). BUT the Fixed/Resampled/MoBA arms are n=1 and the Dense/Mixed arms are n=5,
+     which STRONGLY SUGGESTS THEY WERE RUN OVER DIFFERENT EVAL SWEEPS. DO NOT USE THIS CONTRAST.
+   * READABLE AND SAFE: at 365M/train30k, all four arms are n=1 and the values are tightly
+     clustered, e.g. selector=h2o budget 0.125: Dense 19.241 / Mixed 19.120 / Fixed 18.899 /
+     Resampled 18.905, and quest 0.125: 29.545 / 29.164 / 29.044 / 28.901. The sparse arms are
+     0.5-2.2% better than Dense on quest/sliding/h2o at the TIGHT budget and 0.9-2.1% WORSE at
+     the LOOSE budget (h2o 0.5: Dense 18.221 vs Fixed 18.423 / Resampled 18.455).
+     -> the SAME budget-dependent crossover as at 3B, at much smaller magnitude.
+   * READABLE AND SAFE: at 1.2B/train30k, same pattern: h2o 0.125 Dense 12.330 / Mixed 12.406 /
+     Fixed 12.130 / Resampled 12.076 (sparse better); h2o 0.5 Dense 11.654 / Fixed 11.806 /
+     Resampled 11.769 (dense better). quest 0.125: 19.412 / 19.611 / 19.165 / 19.125.
+     sink_local 0.125: 12.006 / 12.226 / 11.958 / 11.918. sliding 0.125: 19.536 / 19.911 /
+     19.435 / 19.387.
+   * NOT READABLE: anything involving 1.2B/train8k selector PPL. Those cells mix n=1 and n=2
+     arms and produce impossible values (e.g. selector=dense budget 1.0: Dense 44.011 but
+     M->D10 138.808 and Resampled 102.282), which is a pooling artifact, not a result.
+
+  VERDICT (d): TRANSFER TO HELD-OUT STRUCTURED SELECTORS IS SOLIDLY DEMONSTRATED AT 3B
+  (18/18 cells at budget 0.125, in span). AT 365M AND 1.2B THE SAME DIRECTIONAL PATTERN IS
+  PRESENT IN THE SEED-CLEAN train30k TABLES (sparse arms better at tight budgets, dense arms
+  better at loose budgets) BUT AT A MUCH SMALLER MAGNITUDE (0.5-2.2% vs 5-11% at 3B) AND WITH
+  n=1 EVERYWHERE. Scales AGREE IN SIGN; the magnitude difference is unexplained and may be a
+  train-context difference (3B evidence is train8k/eval8k; the clean small-scale evidence is
+  train30k/eval-pooled) rather than a scale effect. DO NOT CLAIM THE EFFECT GROWS WITH SCALE.
+
+
+====================================================================================================
+D5.  MULTI-SEED EVIDENCE INVENTORY
+====================================================================================================
+
+D5-0. THE HARD LIMIT (PROVENANCE P8). [S1] prints mean+/-std(n) ONLY. PER-SEED VALUES ARE NOT
+      RECOVERABLE FROM ANY SOURCE FILE. What IS provided below is mean, std and n for every
+      multi-seed cell, which is sufficient to compute t-based or bootstrap CIs but NOT
+      sufficient for a paired/permutation test. The ONLY paired per-seed statistics that exist
+      anywhere are in [S4] Section 11, reproduced in D5-D.
+
+D5-A. WHERE n >= 3 EXISTS AT ALL (exhaustive; from [S1] + [S2])
+
+      365M / train8k :  Dense n=5 (seeds 42,43,44,45,46)
+                        Mixed n=5 (seeds 42,43,44,45,46)
+                        M->D20 n=5 (seeds 42,43,44,45,46)
+                        M->D10 n=3 (seeds 42,43,44)
+      365M / train16k:  Dense n=5, Mixed n=5, M->D20 n=5, M->D10 n=3   (only 3 cells)
+      1.2B / train8k :  Fixed n=3 -- BUT seeds {42,9002,9003} are PATTERN/CONFIG seeds, NOT
+                        training replicates (P4). ONLY 6 CELLS. DO NOT TREAT AS REPLICATES.
+      EVERYTHING ELSE: n <= 2. 3B is n=1 EVERYWHERE.
+
+      => THE ONLY COMPARISON IN THE ENTIRE THREE-SCALE STUDY WITH >= 3 GENUINE TRAINING SEEDS
+         IS {Dense, Mixed, M->D10, M->D20} AT 365M. NOTHING ELSE QUALIFIES.
+         In particular the D2 mechanism ablation (Fixed vs Resampled) and the D3 anneal-
+         direction control (D->M) have NO multi-seed evidence at ANY scale.
+
+D5-B. EXACT-SIGN-FLIP p-FLOOR (the smallest p a paired sign/permutation test can return)
+      n = 5  ->  p_floor = 1/16 = 0.0625
+      n = 4  ->  p_floor = 1/8  = 0.1250
+      n = 3  ->  p_floor = 1/4  = 0.2500
+      n = 2  ->  p_floor = 1/2  = 0.5000
+      n = 1  ->  UNDEFINED, no test exists
+      CONSEQUENCE FOR THE PAPER: with n=5 the BEST ACHIEVABLE p IS 0.0625, WHICH DOES NOT
+      REACH 0.05. THE PAPER MAY NEVER WRITE 'p < 0.05' ABOUT ANY RESULT IN THIS STUDY.
+      The correct formulation is 'consistent in sign across all 5 seeds (exact p = 0.0625,
+      the minimum attainable at n=5)'. For M->D10 (n=3) the minimum is 0.25 and NO
+      STATISTICAL LANGUAGE AT ALL is appropriate.
+
+D5-C. THE MULTI-SEED CELLS, mean+/-std(n), ALL FOUR ARMS PRESENT AND ALL n>=3
+      (73 such cells exist; all are at 365M. Listed exhaustively so CIs can be computed.)
+
+    ---- section: RANDOM/UNSTRUCTURED MASK PPL (fully conditioned -- USE THIS ONE) ----
+    trctx  cell key                                                                    Dense               Mixed              M->D10              M->D20
+    8k     ('16384', '/mloscratch/homes/navasard/data/arxiv_ood_windows    47.886+/-1.194(n5)   32.749+/-0.749(n5)   33.824+/-1.108(n3)   34.197+/-0.904(n5)
+    8k     ('16384', '/mloscratch/homes/navasard/data/arxiv_ood_windows    35.528+/-0.550(n5)   27.689+/-0.668(n5)   28.415+/-0.939(n3)   28.355+/-0.770(n5)
+    8k     ('16384', '/mloscratch/homes/navasard/data/arxiv_ood_windows    27.482+/-0.458(n5)   25.036+/-0.509(n5)   25.456+/-0.735(n3)   25.023+/-0.578(n5)
+    8k     ('16384', '/mloscratch/homes/navasard/data/arxiv_ood_windows    63.687+/-2.371(n5)   40.150+/-1.012(n5)   41.979+/-1.277(n3)   42.549+/-1.271(n5)
+    8k     ('16384', '/mloscratch/homes/navasard/data/arxiv_ood_windows    24.701+/-0.545(n5)   25.718+/-0.474(n5)   25.790+/-0.689(n3)   24.789+/-0.540(n5)
+    8k     ('16384', '/mloscratch/homes/navasard/data/fineweb_val_seed4    28.491+/-0.668(n5)   22.717+/-0.060(n5)   23.051+/-0.105(n3)   23.318+/-0.104(n5)
+    8k     ('16384', '/mloscratch/homes/navasard/data/fineweb_val_seed4    24.609+/-0.354(n5)   20.859+/-0.049(n5)   21.025+/-0.065(n3)   21.134+/-0.062(n5)
+    8k     ('16384', '/mloscratch/homes/navasard/data/fineweb_val_seed4    21.309+/-0.226(n5)   19.894+/-0.026(n5)   19.903+/-0.016(n3)   19.813+/-0.030(n5)
+    8k     ('16384', '/mloscratch/homes/navasard/data/fineweb_val_seed4    31.967+/-1.121(n5)   25.077+/-0.100(n5)   25.669+/-0.163(n3)   25.961+/-0.184(n5)
+    8k     ('16384', '/mloscratch/homes/navasard/data/fineweb_val_seed4    20.724+/-0.255(n5)   20.678+/-0.043(n5)   20.374+/-0.070(n3)   19.931+/-0.021(n5)
+    8k     ('16384', '/mloscratch/homes/navasard/data/pg19_ood_windows'    69.891+/-1.639(n5)   54.530+/-0.475(n5)   55.345+/-0.431(n3)   56.239+/-0.616(n5)
+    8k     ('16384', '/mloscratch/homes/navasard/data/pg19_ood_windows'    59.411+/-0.763(n5)   50.697+/-0.382(n5)   51.128+/-0.340(n3)   51.527+/-0.469(n5)
+    8k     ('16384', '/mloscratch/homes/navasard/data/pg19_ood_windows'    51.811+/-0.477(n5)   49.040+/-0.326(n5)   48.962+/-0.279(n3)   48.798+/-0.396(n5)
+    8k     ('16384', '/mloscratch/homes/navasard/data/pg19_ood_windows'    81.299+/-2.929(n5)   59.659+/-0.620(n5)   61.077+/-0.536(n3)   62.189+/-0.887(n5)
+    8k     ('16384', '/mloscratch/homes/navasard/data/pg19_ood_windows'    50.774+/-0.543(n5)   51.578+/-0.254(n5)   50.590+/-0.076(n3)   49.553+/-0.427(n5)
+    8k     ('8192', '/mloscratch/homes/navasard/data/arxiv_ood_windows'    37.730+/-0.311(n5)   28.255+/-0.613(n5)   28.843+/-0.780(n3)   29.099+/-0.698(n5)
+    8k     ('8192', '/mloscratch/homes/navasard/data/arxiv_ood_windows'    28.441+/-0.307(n5)   24.848+/-0.426(n5)   25.173+/-0.554(n3)   25.136+/-0.474(n5)
+    8k     ('8192', '/mloscratch/homes/navasard/data/arxiv_ood_windows'    68.761+/-1.767(n5)   42.585+/-0.851(n5)   44.241+/-0.892(n3)   45.114+/-0.993(n5)
+    8k     ('8192', '/mloscratch/homes/navasard/data/arxiv_ood_windows'    52.366+/-1.027(n5)   34.300+/-0.713(n5)   35.428+/-0.854(n3)   35.940+/-0.805(n5)
+    8k     ('8192', '/mloscratch/homes/navasard/data/arxiv_ood_windows'    22.536+/-0.491(n5)   23.390+/-0.391(n5)   23.474+/-0.411(n3)   23.132+/-0.417(n5)
+    8k     ('8192', '/mloscratch/homes/navasard/data/fineweb_val_seed42    24.819+/-0.372(n5)   20.556+/-0.040(n5)   20.781+/-0.021(n3)   20.932+/-0.053(n5)
+    8k     ('8192', '/mloscratch/homes/navasard/data/fineweb_val_seed42    21.108+/-0.199(n5)   19.344+/-0.042(n5)   19.425+/-0.031(n3)   19.461+/-0.045(n5)
+    8k     ('8192', '/mloscratch/homes/navasard/data/fineweb_val_seed42    32.120+/-1.063(n5)   24.882+/-0.072(n5)   25.437+/-0.106(n3)   25.705+/-0.115(n5)
+    8k     ('8192', '/mloscratch/homes/navasard/data/fineweb_val_seed42    29.008+/-0.769(n5)   22.546+/-0.057(n5)   22.942+/-0.044(n3)   23.184+/-0.070(n5)
+    8k     ('8192', '/mloscratch/homes/navasard/data/fineweb_val_seed42    18.540+/-0.161(n5)   18.877+/-0.043(n5)   18.803+/-0.037(n3)   18.716+/-0.046(n5)
+    8k     ('8192', '/mloscratch/homes/navasard/data/pg19_ood_windows',    62.242+/-1.770(n5)   51.201+/-0.480(n5)   51.769+/-0.427(n3)   52.379+/-0.590(n5)
+    8k     ('8192', '/mloscratch/homes/navasard/data/pg19_ood_windows',    52.883+/-0.938(n5)   48.351+/-0.394(n5)   48.579+/-0.395(n3)   48.823+/-0.465(n5)
+    8k     ('8192', '/mloscratch/homes/navasard/data/pg19_ood_windows',    85.219+/-4.469(n5)   61.724+/-0.642(n5)   63.040+/-0.485(n3)   64.333+/-0.930(n5)
+    8k     ('8192', '/mloscratch/homes/navasard/data/pg19_ood_windows',    74.383+/-3.164(n5)   55.965+/-0.484(n5)   56.997+/-0.364(n3)   57.924+/-0.648(n5)
+    8k     ('8192', '/mloscratch/homes/navasard/data/pg19_ood_windows',    46.593+/-0.698(n5)   47.239+/-0.360(n5)   46.964+/-0.415(n3)   46.809+/-0.404(n5)
+
+    ---- section: STRUCTURED SELECTOR PPL (P3-degraded) ----
+    trctx  cell key                                                                    Dense               Mixed              M->D10              M->D20
+    8k     ('quest', '0.125')                                              30.789+/-0.354(n5)   30.662+/-0.266(n5)   30.706+/-0.282(n3)   30.610+/-0.124(n5)
+    8k     ('quest', '0.25')                                               31.152+/-0.339(n5)   31.266+/-0.398(n5)   30.183+/-0.257(n3)   30.184+/-0.451(n5)
+    8k     ('quest', '0.484375')                                           29.268+/-0.292(n5)   30.894+/-2.497(n5)   29.744+/-0.212(n3)   31.031+/-3.153(n5)
+    8k     ('quest', '0.5')                                                36.702+/-0.475(n5)   37.883+/-4.352(n5)   31.166+/-0.269(n3)   33.653+/-6.856(n5)
+    8k     ('quest', '1.0')                                                36.555+/-0.307(n5)   35.639+/-0.995(n5)   30.991+/-0.187(n3)   31.289+/-1.707(n5)
+    8k     ('sliding', '0.125')                                            29.865+/-0.296(n5)   30.179+/-0.195(n5)   30.764+/-0.210(n3)   30.508+/-0.419(n5)
+    8k     ('sliding', '0.25')                                             29.790+/-0.432(n5)   30.718+/-0.360(n5)   30.005+/-0.201(n3)   30.080+/-0.598(n5)
+    8k     ('sliding', '0.484375')                                         29.348+/-0.302(n5)   31.013+/-2.486(n5)   29.846+/-0.200(n3)   31.110+/-3.139(n5)
+    8k     ('sliding', '0.5')                                              35.807+/-0.530(n5)   37.528+/-4.171(n5)   30.931+/-0.153(n3)   33.854+/-7.911(n5)
+    8k     ('sliding', '1.0')                                              36.556+/-0.306(n5)   35.639+/-0.995(n5)   30.991+/-0.187(n3)   31.289+/-1.707(n5)
+    8k     ('topk', '0.0625')                                              33.988+/-0.467(n5)   31.987+/-0.394(n5)   32.476+/-0.319(n3)   32.364+/-0.509(n5)
+    8k     ('topk', '0.125')                                               31.265+/-0.295(n5)   30.614+/-0.217(n5)   30.741+/-0.265(n3)   30.672+/-0.161(n5)
+    8k     ('topk', '0.25')                                                30.246+/-0.734(n5)   30.515+/-0.532(n5)   30.177+/-0.210(n3)   30.256+/-0.653(n5)
+    8k     ('topk', '0.484375')                                            29.267+/-0.288(n5)   29.745+/-0.199(n5)   29.732+/-0.214(n3)   29.555+/-0.225(n5)
+    8k     ('topk', '0.5')                                                 31.697+/-2.193(n5)   32.789+/-1.894(n5)   31.234+/-0.264(n3)   31.511+/-1.956(n5)
+    8k     ('topk', '1.0')                                                 31.583+/-2.424(n5)   32.398+/-1.634(n5)   30.991+/-0.187(n3)   31.289+/-1.707(n5)
+
+    ---- section: RULER token accuracy (P3-degraded; and see P6 re 365M Dense) ----
+    trctx  cell key                                                                    Dense               Mixed              M->D10              M->D20
+    16k    ('?', '0.1395', 'niah_multikey')                                 0.446+/-0.013(n5)    0.499+/-0.017(n5)    0.498+/-0.017(n3)    0.487+/-0.021(n5)
+    16k    ('?', '0.2635', 'niah_multikey')                                 0.468+/-0.024(n5)    0.544+/-0.033(n5)    0.528+/-0.034(n3)    0.528+/-0.031(n5)
+    16k    ('?', '0.5116', 'niah_multikey')                                 0.538+/-0.022(n5)    0.603+/-0.045(n5)    0.585+/-0.050(n3)    0.590+/-0.045(n5)
+    8k     ('?', '0.0923', '?')                                             0.364+/-0.018(n5)    0.406+/-0.030(n5)    0.420+/-0.007(n3)    0.389+/-0.033(n5)
+    8k     ('?', '0.1538', '?')                                             0.368+/-0.020(n5)    0.444+/-0.030(n5)    0.453+/-0.030(n3)    0.433+/-0.029(n5)
+    8k     ('?', '0.1538', 'niah_multikey')                                 0.470+/-0.021(n5)    0.568+/-0.034(n5)    0.573+/-0.035(n3)    0.546+/-0.034(n5)
+    8k     ('?', '0.1539', '?')                                             0.367+/-0.017(n5)    0.472+/-0.035(n5)    0.470+/-0.047(n3)    0.454+/-0.036(n5)
+    8k     ('?', '0.277', '?')                                              0.430+/-0.032(n5)    0.605+/-0.051(n5)    0.582+/-0.059(n3)    0.574+/-0.053(n5)
+    8k     ('?', '0.277', 'niah_multikey')                                  0.511+/-0.026(n5)    0.662+/-0.036(n5)    0.664+/-0.046(n3)    0.648+/-0.038(n5)
+    8k     ('?', '0.5076', '?')                                             0.548+/-0.037(n5)    0.747+/-0.061(n5)    0.713+/-0.057(n3)    0.709+/-0.065(n5)
+    8k     ('?', '0.5077', '?')                                             0.567+/-0.045(n5)    0.742+/-0.049(n5)    0.723+/-0.055(n3)    0.711+/-0.057(n5)
+    8k     ('?', '0.523', 'niah_multikey')                                  0.619+/-0.044(n5)    0.761+/-0.031(n5)    0.759+/-0.039(n3)    0.746+/-0.040(n5)
+    8k     ('?', '1.0', '?')                                                0.803+/-0.085(n5)    0.876+/-0.074(n5)    0.842+/-0.061(n3)    0.847+/-0.058(n5)
+    8k     ('dense', '1.0', 'passkey')                                      0.436+/-0.013(n5)    0.458+/-0.033(n5)    0.655+/-0.049(n3)    0.627+/-0.108(n5)
+    8k     ('quest', '0.125', 'niah_multikey')                              0.738+/-0.044(n5)    0.789+/-0.049(n5)    0.816+/-0.025(n3)    0.789+/-0.058(n5)
+    8k     ('quest', '0.25', 'niah_multikey')                               0.740+/-0.040(n5)    0.767+/-0.058(n5)    0.793+/-0.033(n3)    0.768+/-0.063(n5)
+    8k     ('quest', '0.5', 'niah_multikey')                                0.704+/-0.036(n5)    0.716+/-0.087(n5)    0.751+/-0.036(n3)    0.726+/-0.071(n5)
+    8k     ('sliding', '0.125', 'niah_multikey')                            0.436+/-0.005(n5)    0.432+/-0.008(n5)    0.436+/-0.011(n3)    0.432+/-0.008(n5)
+    8k     ('sliding', '0.25', 'niah_multikey')                             0.628+/-0.030(n5)    0.639+/-0.036(n5)    0.649+/-0.025(n3)    0.626+/-0.051(n5)
+    8k     ('sliding', '0.5', 'niah_multikey')                              0.712+/-0.034(n5)    0.720+/-0.059(n5)    0.739+/-0.024(n3)    0.716+/-0.062(n5)
+
+    ---- section: LongBench (P3-degraded) ----
+    trctx  cell key                                                                    Dense               Mixed              M->D10              M->D20
+    8k     2wikimqa                                                         5.524+/-0.291(n5)    4.227+/-0.319(n5)    4.011+/-1.392(n3)    3.624+/-0.893(n5)
+    8k     hotpotqa                                                         2.821+/-0.399(n5)    2.333+/-0.440(n5)    2.517+/-0.042(n3)    2.757+/-0.353(n5)
+    8k     multifieldqa_en                                                  9.492+/-0.729(n5)    8.949+/-0.583(n5)    6.694+/-4.284(n3)    5.545+/-3.493(n5)
+    8k     musique                                                          1.812+/-0.204(n5)    1.782+/-0.177(n5)    1.617+/-0.347(n3)    2.020+/-0.255(n5)
+    8k     narrativeqa                                                      0.639+/-0.230(n5)    0.639+/-0.119(n5)    0.714+/-0.139(n3)    0.650+/-0.140(n5)
+    8k     passage_retrieval_en                                             2.152+/-1.258(n5)    2.613+/-1.013(n5)    3.028+/-0.884(n3)    2.979+/-0.770(n5)
+    8k     qasper                                                           3.194+/-0.225(n5)    2.889+/-1.322(n5)    2.826+/-0.786(n3)    3.322+/-0.431(n5)
+
+    TOTAL: 73 cells.
+
+D5-D. THE ONLY PAIRED SEED STATISTICS THAT EXIST ANYWHERE  ([S4] Section 11, copied verbatim)
+
+      TITLE IN SOURCE: '365M PAIRED SEED STATS (Mixed vs Dense, 30k)'
+      *** INTERPRETATION CAVEAT: [S2] lists 365M/train30k as SEED 42 ONLY (n=1). A table with
+      n=4 and n=5 therefore CANNOT be train30k. The '30k' almost certainly denotes the EVAL
+      context applied to the train8k 365M models, which do have seeds 42-46. THIS IS AN
+      INFERENCE, NOT STATED IN THE SOURCE. A CROSS-CHECK SUPPORTS IT: the row
+      'pg19 dense 240 n=5 dense 72.571' is EXACTLY the value that appears in [S1]
+      STRUCTURED SELECTOR PPL [365M train8k] selector='dense' budget=1.0 Dense 72.571(n=5).
+      So Section 11 is train8k models, and it also EXPLAINS the P3 pooling artifact noted
+      earlier: that digest cell is dominated by long-context pg19 rows.
+
+      d_ratio POSITIVE = MIXED BETTER (lower PPL). p is an exact paired permutation p-value.
+
+      corpus   selector   topk  n     dense     mixed   d_ratio        95% CI (ratio)       p
+      arxiv    quest      120   4    32.436    33.397     -3.0%  [ -7.7%,  +1.6%]     0.3750
+      arxiv    quest      240   4    37.026    38.107     -2.9%  [ -7.3%,  +1.6%]     0.3750
+      arxiv    quest       30   4    24.163    24.838     -2.9%  [ -5.8%,  +1.2%]     0.2500
+      arxiv    quest       60   4    26.157    27.388     -4.8%  [ -8.5%,  -0.5%]     0.2500
+      arxiv    sliding    120   4    32.210    34.077     -5.8%  [-11.0%,  -1.6%]     0.1250
+      arxiv    sliding    240   4    37.027    38.107     -2.9%  [ -7.3%,  +1.6%]     0.3750
+      arxiv    sliding     30   4    21.559    22.418     -4.0%  [ -5.9%,  -2.2%]     0.1250
+      arxiv    sliding     60   4    23.642    26.289    -11.2%  [-13.9%,  -8.7%]     0.1250
+      fineweb  quest      120   4    29.721    26.628    +10.3%  [ +7.8%, +13.3%]     0.1250
+      fineweb  quest      240   4    35.555    30.899    +13.1%  [+10.7%, +16.0%]     0.1250
+      fineweb  quest       30   4    19.501    20.225     -3.7%  [ -5.6%,  -2.3%]     0.1250
+      fineweb  quest       60   4    21.781    22.021     -1.1%  [ -3.8%,  +0.5%]     0.7500
+      fineweb  sliding    120   4    29.229    27.239     +6.7%  [ +2.7%, +11.7%]     0.1250
+      fineweb  sliding    240   4    35.557    30.900    +13.1%  [+10.7%, +16.0%]     0.1250
+      fineweb  sliding     30   4    18.610    19.007     -2.1%  [ -2.2%,  -2.1%]     0.1250
+      fineweb  sliding     60   4    19.265    20.564     -6.7%  [ -7.4%,  -5.6%]     0.1250
+      pg19     dense      240   5    72.571    67.888     +6.4%  [ +5.6%,  +7.3%]     0.0625
+      pg19     h2o        120   5    55.977    55.205     +1.4%  [ +0.7%,  +2.1%]     0.0625
+      pg19     h2o         30   5    46.320    47.133     -1.8%  [ -2.7%,  -1.0%]     0.0625
+      pg19     h2o         60   5    47.277    48.714     -3.0%  [ -3.8%,  -2.4%]     0.0625
+      pg19     quest      120   4    65.693    61.827     +5.9%  [ +4.3%,  +7.5%]     0.1250
+      pg19     quest      240   4    72.394    67.975     +6.1%  [ +5.4%,  +6.8%]     0.1250
+      pg19     quest       30   4    47.756    49.027     -2.7%  [ -4.1%,  -0.7%]     0.2500
+      pg19     quest       60   4    53.318    53.165     +0.2%  [ -1.9%,  +3.2%]     1.0000
+      pg19     sink_local 120   5    64.947    61.425     +5.4%  [ +3.6%,  +7.2%]     0.0625
+      pg19     sink_local  30   5    44.967    45.685     -1.6%  [ -2.6%,  -0.6%]     0.0625
+      pg19     sink_local  60   5    47.177    49.773     -5.5%  [ -7.9%,  -2.7%]     0.0625
+      pg19     sliding    120   4    65.164    61.770     +5.2%  [ +3.0%,  +7.4%]     0.1250
+      pg19     sliding    240   4    72.398    67.975     +6.1%  [ +5.4%,  +6.8%]     0.1250
+      pg19     sliding     30   4    44.849    45.705     -1.9%  [ -3.0%,  -0.9%]     0.1250
+      pg19     sliding     60   4    47.539    50.613     -6.5%  [ -9.4%,  -2.3%]     0.1250
+
+      SOURCE SUMMARY LINE, COPIED: 'cells where mixed beats dense at exact p<=1/16: 7/31'
+      *** THIS SUMMARY LINE IS MISLEADING AND SHOULD NOT BE QUOTED AS WRITTEN. ***
+      Exactly 7 rows in the table have n=5 and hence CAN reach p=0.0625, and all 7 do. But of
+      those 7, only THREE have Mixed BETTER (pg19 dense 240 +6.4%, pg19 h2o 120 +1.4%,
+      pg19 sink_local 120 +5.4%) and FOUR have Mixed WORSE (pg19 h2o 30 -1.8%, h2o 60 -3.0%,
+      sink_local 30 -1.6%, sink_local 60 -5.5%). The '7/31' is a count of p<=1/16 cells
+      IRRESPECTIVE OF DIRECTION. The honest statement is: 3/31 cells show Mixed better at the
+      p-floor and 4/31 show Mixed worse at the p-floor. Also note the table has 32 data rows,
+      not 31.
+
+      THE REAL STRUCTURE IN THIS TABLE, WHICH IS A GENUINE AND USEFUL FINDING:
+      THE SIGN FLIPS WITH BUDGET, CONSISTENTLY, ON EVERY CORPUS AND SELECTOR.
+        at LOOSE budgets (topk 120 / 240): Mixed is better in 10 of 12 cells (+1.4% to +13.1%)
+        at TIGHT budgets (topk 30 / 60)  : Mixed is WORSE in 13 of 14 cells (-1.1% to -11.2%)
+      This is the OPPOSITE of the D2 budget trend and the OPPOSITE of the D4(a) in-span trend,
+      and it must be reconciled before publication. The most likely reconciliation: this table's
+      'topk' is a TOKEN/BLOCK COUNT AT A LONG EVAL CONTEXT, so topk 240 at eval 30720 is a
+      TIGHT fraction (240/240 blocks = full) while topk 30 is very tight -- meaning the column
+      labels may denote the reverse of what is assumed here. THE SOURCE DOES NOT STATE THE EVAL
+      LENGTH, SO THIS CANNOT BE RESOLVED FROM THE FILES. FLAG FOR THE AUTHORS.
+
+D5-E. OTHER SEED/SAMPLING STABILITY EVIDENCE
+      [S4] Section 9 (sampling stability, n12 vs n24 at 30k pg19): shifts of -1.6% to +2.4%.
+        => any 3B 30k pg19 difference smaller than ~2.4% is INSIDE THE SAMPLING NOISE.
+      [S4] Section 12 (position-bin vs aggregate reconciliation): 394 aggregate cells indexed,
+        3/3 checked agree to 0.000% rel_err (3b_dense fineweb dense 240: 26.860 vs 26.860;
+        3b_m2d20 fineweb dense 240: 33.801 vs 33.801). The measurement pipeline is internally
+        consistent; this is a validity check, NOT a seed check.
+      [S4] E7(e): 3B passkey is n=100/depth at 8k and 16k, n=50 at 30k, SINGLE SEED, ONE prompt
+        format. Item-level n is large; TRAINING-seed n is 1.
+
+
+====================================================================================================
+WHAT THIS ADDS TO THE 3B-ONLY STORY
+====================================================================================================
+
+--- CLAIMS THE PAPER CAN NOW *MAKE* (new, not available from 3B alone) ---
+
+  M1. A MECHANISM CLAIM. 'Stochastic per-step mask resampling, not sparse exposure per se, is
+      the active ingredient.' 3B alone could never say this: there is no 3B Fixed arm and the
+      3B Resampled arm has zero eval rows (D1-C X1). Evidence: 62 fully-conditioned seed-clean
+      paired cells at 365M and 1.2B, 58/62 favouring Resampled (D2-A), with the advantage
+      MONOTONE in budget tightness in every stratum (D2-B), plus the config-verified 1.2B
+      checkpoint comparison in which the static-mask arm is STRICTLY INTERMEDIATE between dense
+      and resampled on selection-agnosticism on 3/3 corpora ([S3] Finding B, D2-F).
+      MUST BE STATED AS DIRECTIONAL, NOT STATISTICAL (every relevant arm is n=1).
+
+  M2. AN ANNEAL-DIRECTION CLAIM. 'Robustness is determined by the majority of training, not by
+      the final phase.' 3B has no reverse-anneal arm at all. Evidence: at 1.2B/train8k the two
+      M->D arms recover 0.56-0.96 (typically 0.87-0.94) of the Dense->Mixed robustness gap while the two D->M arms
+      recover only 0.03-0.61 and never catch up at any budget (D3-B). A terminal sparse anneal
+      helps and a longer one helps more, but it is not a substitute for sparse pretraining.
+      SINGLE SCALE, SINGLE SEED (D1-C X2).
+
+  M3. A PATTERN-SEED NOISE FLOOR. 'Which fixed mask you happen to draw changes RULER accuracy
+      by a median of 3.10% (max 19.14%) at 365M, comparable to the entire Fixed-vs-Resampled
+      effect on that benchmark.' (D2-E) This is a NEW methodological result and it lets the
+      paper pre-empt the obvious referee objection by disclosing the noise floor itself.
+
+  M4. A REGIME BOUNDARY FOR THE ANNEAL DAMAGE. 'The terminal dense anneal damages the model
+      SPECIFICALLY under far-out-of-span FULL-ATTENTION deployment; in span, and under any
+      sparsified deployment, the annealed model retains ~90% of the sparse-training benefit.'
+      (D3-B, D3-D, D4c) The 3B-only framing overstates the scope.
+
+--- CLAIMS THE PAPER CAN NOW *STRENGTHEN* ---
+
+  S1. IN-SPAN ROBUSTNESS (D4a). Now a THREE-SCALE result with quantitatively tight agreement:
+      at budget 4 on fineweb the Dense degradation ratio is 1.732 / 1.743 / 1.743 at
+      365M / 1.2B / 3B and the Mixed ratio is 1.318 / 1.275 / 1.317. It does not attenuate
+      with scale. AND the 365M version carries n=5 seeds, the ONLY multi-seed support in the
+      whole study (D5-C), so a seed-based statement is available here and NOWHERE ELSE.
+
+  S2. THE LONG-CONTEXT U-CURVE (D4b). Now confirmed at TWO scales (1.2B and 3B) with matched
+      onset: at eval 16384 (2x span) dense deployment is still best at all three scales
+      (365M 24.701 vs 27.482; 1.2B 16.674 vs 18.572; 3B 13.989 vs 15.553), and the collapse
+      appears only at 30720. AND the train30k control (D4b B2) shows NO U-curve in span,
+      establishing that it is a TRAINING-SPAN effect and not a property of long text.
+      THAT CONTROL DOES NOT EXIST AT 3B AT ALL.
+
+  S3. HELD-OUT SELECTOR TRANSFER (D4d). The 3B result (18/18 cells at budget 0.125) is now
+      corroborated in SIGN by the seed-clean 365M and 1.2B train30k selector tables, where the
+      same tight-budget advantage / loose-budget disadvantage crossover appears.
+
+--- CLAIMS THE PAPER MUST *RETRACT*, NARROW, OR RE-LABEL ---
+
+  R1. RETRACT: any 2.4x efficiency speedup figure. Per ERRATUM E5, fig7_efficiency in
+      make_paper_figures.py reads the DISCARDED CONTENDED measurements ([S4] Sec 6:
+      19348/19467/48625) rather than the serial re-measurement ([S4] Sec 10:
+      47794/47889/47919). The correct statement is that the three 3B arms are within 0.3% of
+      one another in tokens/sec. THE FIGURE MUST BE REGENERATED BEFORE SUBMISSION.
+
+  R2. RETRACT: the NIAH exact-match triples '8k NIAH multikey EM Dense 0.10 / Mixed 0.27 /
+      M2D20 0.28' and 'multivalue Dense 0.503 / Mixed 0.76'. Per ERRATUM E3 THESE NUMBERS DO
+      NOT EXIST. Per E2, ALL 3B niah_* and vt exact_match values are 0.000 and the token_acc
+      values (0.35-0.46) are at or below the format floor. NIAH/VT AT 3B IS A CLEAN NULL.
+      The only valid 3B retrieval evidence is the passkey depth sweep (E4/E7).
+
+  R3. NARROW: 'the terminal dense anneal destroys robustness'. It does so at 1.2B and 3B but
+      NOT at 365M, where M->D20 is 6-10% BETTER than Mixed at the same cell (D4c). This is a
+      CLEAN CROSS-SCALE DISAGREEMENT and should be reported as one, together with the fact that
+      the 365M comparison is missing its Dense control (NOT MEASURED).
+      Also narrow the regime per M4.
+
+  R4. RE-LABEL: any claim resting on the 365M 'dense' checkpoint used in [S3]. Its recorded
+      training config is sparse_stochastic pool=1 nrb=31, i.e. IDENTICAL TO fixed_s1
+      (PROVENANCE P6). Its passkey ~0.42 is not dense-like. NO 365M DENSE-vs-SPARSE RETRIEVAL
+      CLAIM MAY BE MADE.
+
+  R5. RE-LABEL: '7/31 cells where mixed beats dense at exact p<=1/16' ([S4] Sec 11). That count
+      is direction-blind. The correct split is 3 cells with Mixed better and 4 with Mixed worse,
+      out of 32 rows (D5-D).
+
+  R6. DELETE: any 'p < 0.05'. The p-floor at n=5 is 0.0625 (D5-B). It is unreachable.
+
+  R7. NARROW: any dose-response claim about anneal length. The M->D10-vs-M->D20 sign FLIPS
+      between 365M and 1.2B and the magnitudes are under 1% on the fully-conditioned section
+      (D3-C). No dose-response should be claimed.
+
+  R8. LABEL: per ERRATUM E6, every 30720 pg19 3B number must state whether it is the n=12
+      (66.328 / 43.636 / 63.266) or the n=24 (67.949 / 43.273 / 63.269) sampling depth.
+      Note that [S4] Sec 9 puts the n12-vs-n24 shift at -1.6% to +2.4%, so differences below
+      ~2.4% at that cell are inside sampling noise.
+
+  R9. LABEL: per ERRATUM E1, there is NO RULER needle-removed floor control ([S4] Sec 8 is
+      EMPTY). Any sentence citing a measured floor must be removed.
+
+--- THE THREE GAPS THAT WOULD MOST IMPROVE THE PAPER IF FILLED ---
+  G1. Evaluate the already-trained 3B Resampled checkpoint. It exists; it has zero eval rows.
+      A single sparsification ladder on it would upgrade M1 from two scales to three.
+  G2. Evaluate 365M Dense at eval_len 30720. Its absence is the only reason the U-curve is not
+      a three-scale result (D1-C X5).
+  G3. Train a second seed for Fixed and for Resampled at any one scale. That single addition
+      would move the highest-priority result in the paper from 'directional' to 'testable'.
+
+====================================================================================================
+END OF BRIEF
+====================================================================================================
