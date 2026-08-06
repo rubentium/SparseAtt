@@ -60,3 +60,13 @@ Thumbs.db
 
 # evals
 eval/results/
+# Editor / agent scratch and backups
+*.bak
+*.bak_*
+*.pre_*
+*.orig
+*~
+.copilot_backup_*/
+
+# Invalidated / superseded eval outputs
+eval/invalid_results/

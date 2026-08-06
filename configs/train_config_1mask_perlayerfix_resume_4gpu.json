@@ -1,0 +1,66 @@
+{
+  "model": {
+    "path": "../qwen3_06b_base",
+    "dtype": "bfloat16",
+    "init_from_scratch": true,
+    "hidden_size": 2048,
+    "intermediate_size": 6144,
+    "num_attention_heads": 16,
+    "num_key_value_heads": 8,
+    "num_hidden_layers": 24,
+    "head_dim": 128
+  },
+  "data": {
+    "train_path": "../data/fineweb-edu/sample/100BT/train",
+    "val_path": "../data/fineweb-edu/sample/100BT/validation",
+    "max_seq_length": 8192,
+    "num_workers": 8
+  },
+  "training": {
+    "output_dir": "/mloscratch/homes/navasard/sparse/checkpoints/run_20260618_175928",
+    "resume_from_checkpoint": "/mloscratch/homes/navasard/sparse/checkpoints/run_20260618_175928/checkpoint-47000",
+    "resume_micro_step_override": 705000,
+    "preserve_checkpoint_lr": true,
+    "force_new_run": false,
+    "num_epochs": 1,
+    "max_steps": 50462,
+    "per_device_batch_size": 1,
+    "gradient_accumulation_steps": 15,
+    "learning_rate": 0.0005,
+    "weight_decay": 0.1,
+    "warmup_steps": 2000,
+    "lr_scheduler": "cosine",
+    "max_grad_norm": 1.0,
+    "save_steps": 1000,
+    "eval_steps": 1000,
+    "eval_batches": 10,
+    "logging_steps": 10,
+    "seed": 42,
+    "verbose": false,
+    "checkpoint_activations": false
+  },
+  "distributed": {
+    "strategy": "ddp",
+    "mixed_precision": "bf16"
+  },
+  "wandb": {
+    "enabled": true,
+    "project": "sparse-attention",
+    "name": "1p2B-8k-1mask-perlayer-fixed",
+    "tags": [
+      "1p2B-8k-1mask-perlayer-fixed"
+    ]
+  },
+  "attention": {
+    "type": "sparse_stochastic",
+    "sparse_block_size": 128,
+    "sparse_num_random_blocks": 31,
+    "sparse_mask_pool_size": 1,
+    "sparse_val_dense_compare": false,
+    "sparse_layer_indices": null,
+    "sparse_mask_cache_dir": null,
+    "sparse_mask_seed": 42,
+    "dense_mode": false,
+    "dense_step_intervals": []
+  }
+}

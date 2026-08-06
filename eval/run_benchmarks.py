@@ -6,6 +6,7 @@ import argparse
 import csv
 from datetime import datetime, timezone
 from typing import Any, cast
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -32,13 +33,32 @@ else:
 
 # DEFAULT_TASKS = ["mmlu", "hellaswag", "arc_easy", "arc_challenge", "piqa"]
 TASK_FEWSHOT_CONFIG = {
+    # --- Local / commonsense (original set) ---
     "mmlu": [0, 5],
     "hellaswag": [0, 10],
     "arc_easy": [0, 25],
     "arc_challenge": [0, 25],
     "piqa": [0],
+    # --- Tier 1: long-range / sensitive probes ---
+    # LAMBADA: final-word prediction that requires the WHOLE passage, not local
+    # context — the canonical long-range-dependency probe. Reports acc + perplexity.
+    "lambada_openai": [0],
+    "lambada_standard": [0],
+    # wikitext: corpus-level perplexity (word/byte). Sensitive instrument that
+    # downstream multiple-choice accuracy cannot match. NOTE: this is aggregate
+    # perplexity; the position-binned long-context ppl SWEEP (ppl vs context length)
+    # is a separate custom analysis, not an lm-eval task.
+    "wikitext": [0],
+    # --- Tier 2: long-range / binding accuracy within a ~1B model's reach ---
+    "winogrande": [0, 5],   # coreference / pronoun binding
+    "race": [0],            # passage-based reading comprehension (longer contexts)
+    "boolq": [0],           # passage + yes/no; integrate a full passage
+    "openbookqa": [0],      # multi-fact composition
 }
-TSV_HEADER = ["label", "checkpoint", "task", "fewshot", "status", "acc", "acc_norm", "json_path"]
+TSV_HEADER = [
+    "label", "checkpoint", "task", "fewshot", "status",
+    "acc", "acc_norm", "perplexity", "word_perplexity", "json_path",
+]
 
 
 def _parse_args() -> argparse.Namespace:
@@ -308,6 +328,8 @@ def _build_tsv_rows(
                     "status": "success",
                     "acc": _extract_metric(metrics, "acc"),
                     "acc_norm": _extract_metric(metrics, "acc_norm"),
+                    "perplexity": _extract_metric(metrics, "perplexity"),
+                    "word_perplexity": _extract_metric(metrics, "word_perplexity"),
                     "json_path": row_json_path,
                 }
             )
@@ -317,28 +339,50 @@ def _build_tsv_rows(
 
 def _write_tsv_summary(tsv_output_path: Path, rows: list[dict[str, str]]) -> None:
     tsv_output_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = tsv_output_path.with_suffix(f"{tsv_output_path.suffix}.lock")
+    with open(lock_path, "w", encoding="utf-8") as lock_handle:
+        fcntl.flock(lock_handle, fcntl.LOCK_EX)
 
-    existing_rows: list[dict[str, str]] = []
-    if tsv_output_path.exists():
-        with open(tsv_output_path, "r", encoding="utf-8", newline="") as handle:
-            reader = csv.DictReader(handle, delimiter="\t")
-            for row in reader:
-                if row:
-                    existing_rows.append({column: row.get(column, "") for column in TSV_HEADER})
+        existing_rows: list[dict[str, str]] = []
+        if tsv_output_path.exists():
+            with open(
+                tsv_output_path, "r", encoding="utf-8", newline=""
+            ) as handle:
+                reader = csv.DictReader(handle, delimiter="\t")
+                for row in reader:
+                    if row:
+                        existing_rows.append(
+                            {
+                                column: row.get(column, "")
+                                for column in TSV_HEADER
+                            }
+                        )
 
-    replacement_keys = {_row_key(row) for row in rows}
-    merged_rows = [row for row in existing_rows if _row_key(row) not in replacement_keys]
-    merged_rows.extend(rows)
+        replacement_keys = {_row_key(row) for row in rows}
+        merged_rows = [
+            row
+            for row in existing_rows
+            if _row_key(row) not in replacement_keys
+        ]
+        merged_rows.extend(rows)
 
-    with open(tsv_output_path, "w", encoding="utf-8", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=TSV_HEADER, delimiter="\t")
-        writer.writeheader()
-        writer.writerows(merged_rows)
+        with open(
+            tsv_output_path, "w", encoding="utf-8", newline=""
+        ) as handle:
+            writer = csv.DictWriter(
+                handle, fieldnames=TSV_HEADER, delimiter="\t"
+            )
+            writer.writeheader()
+            writer.writerows(merged_rows)
 
 
 def main() -> None:
     args = _parse_args()
-    batch_dir = _create_batch_dir(args.batch_root) if args.batch_root else None
+    batch_dir = (
+        _create_batch_dir(args.batch_root)
+        if args.batch_root and args.output is None
+        else None
+    )
     json_output_path = Path(args.output) if args.output else None
     tsv_output_path = _resolve_tsv_output_path(json_output_path, args.tsv_output)
     if batch_dir is not None:

@@ -87,6 +87,10 @@ class Qwen3SparseStochasticAttention(Qwen3Attention):
 
         super().__init__(config, layer_idx)
 
+        # Stash the layer index for per-layer mask seeding (see _build_mask_pool).
+        self._mask_layer_idx = int(layer_idx)
+        self._mask_seed = int(getattr(config, "sparse_mask_seed", 0))
+
         self.seq_len = int(config.sparse_max_seq_length)
         self.block_size = int(config.sparse_block_size)
         self.num_blocks = self.seq_len // self.block_size
@@ -149,15 +153,26 @@ class Qwen3SparseStochasticAttention(Qwen3Attention):
                 self._mask_pool = mask_pool[: self.mask_pool_size]
                 self._rt_pool.copy_(rt[: self.mask_pool_size].to(self._rt_pool.device, dtype=self._rt_pool.dtype))
         else:
-            self._mask_pool = self._build_mask_pool(mask_cpu)
+            # Eval / no-cache path: build on the GPU (a BlockMask is small block
+            # metadata, not a dense seq^2 tensor). CPU build is ~2.8s/mask, which
+            # at pool_size x 28 layers cost minutes; GPU build is ~0.3s/mask.
+            build_device = torch.device(buffer_device)
+            self._mask_pool = self._build_mask_pool(build_device)
             if cache_path is not None:
                 os.makedirs(mask_cache_dir, exist_ok=True)
                 self.save_masks(cache_path)
 
     def _build_mask_pool(self, device: torch.device):
-        # Keep mask creation RNG use isolated from model/init RNG streams.
+        # Keep mask creation RNG use isolated from model/init RNG streams so that
+        # building masks never perturbs weight-init reproducibility.
         cpu_rng_state = torch.random.get_rng_state()
         cuda_rng_state = torch.cuda.get_rng_state() if torch.cuda.is_available() else None
+        # Seed PER-LAYER (deterministically) so every layer builds its OWN distinct
+        # mask pool. Previously this restored the RNG to the *same* state for every
+        # layer, which made all layers' masks byte-identical (a latent bug on the
+        # in-model / no-cache path: a `pool_size=1` model ended up with one shared
+        # mask across all layers instead of one distinct mask per layer).
+        torch.manual_seed(1234567 + 1000003 * int(getattr(self, "_mask_layer_idx", 0)) + 2000003 * int(getattr(self, "_mask_seed", 0)))
         pool = self._build_mask_pool_inner(device)
         torch.random.set_rng_state(cpu_rng_state)
         if cuda_rng_state is not None:
@@ -277,7 +292,7 @@ class Qwen3SparseStochasticAttention(Qwen3Attention):
                 value_states,
                 attn_mask=attention_mask,
                 dropout_p=self.attention_dropout if self.training else 0.0,
-                is_causal=True
+                is_causal=attention_mask is None,
             )
         else:
             if seq_len != self.seq_len:
@@ -317,3 +332,143 @@ class Qwen3SparseStochasticAttention(Qwen3Attention):
     def pick_mask(self, idx: int):
         """Return the BlockMask at position ``idx`` (wraps around pool size)."""
         return self._mask_pool[idx % len(self._mask_pool)]
+
+    # ------------------------------------------------------------------
+    # Deploy-time (eval-only) reconfiguration helpers.
+    #
+    # Everything below is used exclusively by the offline deploy-sparsity
+    # evaluator (``eval/sparse_eval.py``). It is never called on the training
+    # hot path, so it must not change any behaviour for existing checkpoints.
+    # ------------------------------------------------------------------
+    def realized_block_density(self) -> float:
+        r"""Mean attended-block fraction over the current mask pool.
+
+        For each mask and query block ``qb`` the attended causal KV blocks are
+        the diagonal block plus any sampled random block ``r < qb`` (random
+        picks with ``r > qb`` are dropped by the ``q_idx >= kv_idx`` clause).
+        Density is ``sum(attended) / sum(qb + 1)`` averaged over the pool; a
+        fully-dense causal model returns ``1.0``.
+        """
+        rt = self._rt_pool  # (pool, num_blocks, num_random_blocks) int
+        num_blocks = self.num_blocks
+        attended = 0
+        causal_total = 0
+        for qb in range(num_blocks):
+            causal_total += (qb + 1) * rt.shape[0]
+            if self.num_random_blocks == 0:
+                attended += 1 * rt.shape[0]
+                continue
+            row = rt[:, qb, :]  # (pool, num_random_blocks)
+            for i in range(rt.shape[0]):
+                picks = {int(v) for v in row[i].tolist() if int(v) < qb}
+                attended += 1 + len(picks)  # diagonal + distinct past randoms
+        return float(attended) / float(causal_total) if causal_total else 1.0
+
+    def set_deploy_masks(
+        self,
+        *,
+        pattern: str = "random",
+        num_random_blocks: Optional[int] = None,
+        pool_size: Optional[int] = None,
+        seed: Optional[int] = None,
+    ) -> None:
+        """Rebuild the eval-time mask pool for a chosen DEPLOY pattern.
+
+        ``pattern``:
+          - ``"random"``: canonical uniform random-block sampling (same algorithm
+            as training) at the requested ``num_random_blocks`` deploy budget.
+          - ``"streaming"``: a *training-free* StreamingLLM-style fixed pattern —
+            every query block attends to its own (local) block plus the first
+            ``num_random_blocks`` sink blocks. Deterministic, so ``pool_size`` is
+            forced to 1.
+          - ``"sliding"``: a deterministic local-window control where
+            ``num_random_blocks`` is the total block budget, including the
+            query's diagonal block.
+
+        Only instance state is touched (``num_random_blocks``, ``mask_pool_size``,
+        ``_rt_pool``, ``_mask_pool``); weights are never modified.
+        """
+        if num_random_blocks is not None:
+            maximum = self.num_blocks if pattern == "sliding" else self.num_blocks - 1
+            minimum = 1 if pattern == "sliding" else 0
+            self.num_random_blocks = max(
+                minimum, min(int(num_random_blocks), maximum)
+            )
+        if pattern in {"streaming", "sliding"}:
+            pool_size = 1
+        if pool_size is None:
+            pool_size = self.mask_pool_size
+        self.mask_pool_size = int(pool_size)
+
+        nrb = max(self.num_random_blocks, 1)
+        rt_device = self._rt_pool.device
+        self._rt_pool = torch.zeros(
+            (self.mask_pool_size, self.num_blocks, nrb),
+            dtype=torch.int16,
+            device=rt_device,
+        )
+
+        if pattern == "streaming":
+            # Sink blocks 0..num_random_blocks-1 for every query block. Above-
+            # diagonal sinks (rare, only for the earliest blocks) are dropped by
+            # the causal clause at mask-build time.
+            for j in range(self.num_random_blocks):
+                self._rt_pool[:, :, j] = j
+        elif pattern == "sliding":
+            past_budget = self.num_random_blocks - 1
+            for qb in range(self.num_blocks):
+                past_blocks = list(
+                    range(max(0, qb - past_budget), qb)
+                )
+                padded_blocks = past_blocks + [qb] * (
+                    self.num_random_blocks - len(past_blocks)
+                )
+                if padded_blocks:
+                    self._rt_pool[:, qb, : self.num_random_blocks] = torch.tensor(
+                        padded_blocks,
+                        dtype=self._rt_pool.dtype,
+                        device=rt_device,
+                    )
+        elif pattern == "random":
+            cpu_rng_state = torch.random.get_rng_state()
+            cuda_rng_state = (
+                torch.cuda.get_rng_state() if torch.cuda.is_available() else None
+            )
+            if seed is not None:
+                # Seed PER-LAYER so each layer samples its OWN distinct mask pool
+                # (matches training, where layers use distinct per-layer masks).
+                # Without the per-layer offset, the save/restore below would make
+                # every layer's pool identical for a shared seed.
+                torch.manual_seed(int(seed) + 1000003 * int(getattr(self, "_mask_layer_idx", 0)))
+            if self.num_random_blocks > 0:
+                for i in range(self.mask_pool_size):
+                    for qb in range(self.num_blocks):
+                        perm = sample_rt_row(
+                            self.num_blocks, self.num_random_blocks, qb, rt_device
+                        )
+                        self._rt_pool[i, qb, : self.num_random_blocks] = perm.to(
+                            dtype=self._rt_pool.dtype
+                        )
+            torch.random.set_rng_state(cpu_rng_state)
+            if cuda_rng_state is not None:
+                torch.cuda.set_rng_state(cuda_rng_state)
+        else:
+            raise ValueError(f"Unknown deploy pattern '{pattern}'")
+
+        mask_dev = self._rt_pool.device
+        pool = []
+        for i in range(self.mask_pool_size):
+            bm = self._create_block_mask(
+                _MaskMod(
+                    self._rt_pool[i].to(mask_dev), self.block_size, self.num_random_blocks
+                ),
+                B=None,
+                H=None,
+                Q_LEN=self.seq_len,
+                KV_LEN=self.seq_len,
+                device=mask_dev,
+                BLOCK_SIZE=self.block_size,
+            )
+            bm.mask_mod = _causal_mask_mod
+            pool.append(bm)
+        self._mask_pool = pool

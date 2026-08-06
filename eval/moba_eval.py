@@ -1,0 +1,345 @@
+#!/usr/bin/env python3
+"""Perplexity, RULER, and efficiency sweeps for native MoBA checkpoints."""
+
+from __future__ import annotations
+
+import argparse
+import math
+import random
+import sys
+import time
+from pathlib import Path
+
+import torch
+
+FORK = Path("/mloscratch/homes/navasard/sparse/SparseAtt-baselines")
+sys.path.insert(0, str(FORK))
+
+from eval.checkpoint import parse_dtype, resolve_device
+from eval.sparse_eval import _load_weights, build_packed_windows
+from sparseatt import Qwen3Config, Qwen3ForCausalLM, load_tokenizer
+
+
+LOSS_CHUNK_TOKENS = 512
+
+
+def _chunked_cross_entropy_sum(
+    logits: torch.Tensor,
+    targets: torch.Tensor,
+    chunk_tokens: int = LOSS_CHUNK_TOKENS,
+) -> torch.Tensor:
+    """Sum token losses without a full float32 sequence-vocabulary buffer."""
+    total = torch.zeros((), dtype=torch.float64, device=logits.device)
+    for left in range(0, targets.shape[1], chunk_tokens):
+        right = min(left + chunk_tokens, targets.shape[1])
+        total += torch.nn.functional.cross_entropy(
+            logits[:, left:right].float().reshape(-1, logits.shape[-1]),
+            targets[:, left:right].reshape(-1),
+            reduction="sum",
+        ).to(torch.float64)
+    return total
+
+
+FILLER = (
+    "The grass is green. The sky is blue. The sun is yellow. "
+    "Here we go. There and back again. "
+)
+PREFIX = "Read the text below carefully and remember the information it contains.\n\n"
+WORDS = [
+    "apple", "river", "copper", "meadow", "lantern", "harbor", "cactus", "velvet",
+    "quartz", "maple", "cobalt", "jasmine", "falcon", "pebble", "cinder", "willow",
+]
+
+
+def _value(rng: random.Random) -> str:
+    return " ".join(str(rng.randint(0, 9)) for _ in range(5))
+
+
+def _assemble(tokenizer, eval_len, depth, items, question, answer):
+    prefix = tokenizer(PREFIX, add_special_tokens=False)["input_ids"]
+    filler_unit = tokenizer(FILLER, add_special_tokens=False)["input_ids"]
+    item_len = sum(len(item) for item in items)
+    budget = eval_len - len(prefix) - item_len - len(question) - len(answer)
+    filler = (filler_unit * (budget // len(filler_unit) + 2))[:budget]
+    start = int(depth * budget * 0.5)
+    segment = max(1, (budget - start) // max(len(items), 1))
+    body = prefix + filler[:start]
+    position = start
+    for item in items:
+        body += item
+        take = min(segment, budget - position)
+        body += filler[position : position + take]
+        position += take
+    body += filler[position:]
+    ids = body + question + answer
+    if len(ids) > eval_len:
+        cut = len(ids) - len(question) - len(answer)
+        ids = ids[: cut - (len(ids) - eval_len)] + ids[cut:]
+    elif len(ids) < eval_len:
+        cut = len(ids) - len(question) - len(answer)
+        ids = ids[:cut] + filler_unit[: eval_len - len(ids)] + ids[cut:]
+    assert len(ids) == eval_len
+    return ids, len(answer)
+
+
+def build_ruler_example(tokenizer, task, eval_len, depth, rng, n_keys, n_values, hops):
+    if task == "niah_multikey":
+        words = rng.sample(WORDS, n_keys)
+        values = {word: _value(rng) for word in words}
+        target = rng.choice(words)
+        items = [
+            tokenizer(
+                f"\nThe special magic number for {word} is {values[word]}.\n",
+                add_special_tokens=False,
+            )["input_ids"]
+            for word in words
+        ]
+        question = tokenizer(
+            f"\n\nWhat is the special magic number for {target}? "
+            f"The special magic number for {target} is",
+            add_special_tokens=False,
+        )["input_ids"]
+        answer = tokenizer(" " + values[target], add_special_tokens=False)["input_ids"]
+    elif task == "niah_multivalue":
+        key = rng.choice(WORDS)
+        values = [_value(rng) for _ in range(n_values)]
+        items = [
+            tokenizer(
+                f"\nOne of the special magic numbers for {key} is {value}.\n",
+                add_special_tokens=False,
+            )["input_ids"]
+            for value in values
+        ]
+        question = tokenizer(
+            f"\n\nList the special magic numbers for {key}. They are:",
+            add_special_tokens=False,
+        )["input_ids"]
+        answer = tokenizer(
+            " " + " , ".join(values), add_special_tokens=False
+        )["input_ids"]
+    else:
+        root = _value(rng)
+        items = [
+            tokenizer(f"\nVAR X1 = {root}.\n", add_special_tokens=False)["input_ids"]
+        ]
+        for hop in range(2, hops + 1):
+            items.append(
+                tokenizer(
+                    f"\nVAR X{hop} = X{hop - 1}.\n", add_special_tokens=False
+                )["input_ids"]
+            )
+        question = tokenizer(
+            f"\n\nTrace the assignments. What is the value of X{hops}? X{hops} =",
+            add_special_tokens=False,
+        )["input_ids"]
+        answer = tokenizer(" " + root, add_special_tokens=False)["input_ids"]
+    return _assemble(tokenizer, eval_len, depth, items, question, answer)
+
+
+def load_moba(checkpoint, top_k, block_size, device, dtype):
+    config = Qwen3Config.from_json(str(checkpoint / "config.json"))
+    config.attention_type = "moba"
+    config.moba_block_size = block_size
+    config.moba_top_k = top_k
+    model = Qwen3ForCausalLM(config).to(device=device, dtype=dtype)
+    _load_weights(model, checkpoint)
+    model.eval()
+    return torch.compile(model)
+
+
+@torch.no_grad()
+def score_ruler(model, examples, batch_size, device, dtype):
+    exact, token_accuracy = [], []
+    for start in range(0, len(examples), batch_size):
+        chunk = examples[start : start + batch_size]
+        batch = torch.tensor([ids for ids, _ in chunk], device=device)
+        with torch.autocast(
+            device_type=device.type, dtype=dtype, enabled=device.type == "cuda"
+        ):
+            logits = model(input_ids=batch, attention_mask=None)["logits"].float()
+        length = batch.shape[1]
+        for index, (_, answer_len) in enumerate(chunk):
+            prediction = logits[
+                index, length - answer_len - 1 : length - 1
+            ].argmax(-1)
+            gold = batch[index, length - answer_len : length]
+            correct = prediction == gold
+            exact.append(float(correct.all()))
+            token_accuracy.append(float(correct.float().mean()))
+    return sum(exact) / len(exact), sum(token_accuracy) / len(token_accuracy)
+
+
+@torch.no_grad()
+def score_ppl(model, windows, batch_size, device, dtype):
+    total_nll = 0.0
+    total_tokens = 0
+    for start in range(0, len(windows), batch_size):
+        batch = windows[start : start + batch_size].to(device)
+        with torch.autocast(
+            device_type=device.type, dtype=dtype, enabled=device.type == "cuda"
+        ):
+            logits = model(input_ids=batch, attention_mask=None)["logits"]
+            labels = batch[:, 1:]
+        nll = _chunked_cross_entropy_sum(logits[:, :-1], labels)
+        total_nll += float(nll)
+        total_tokens += labels.numel()
+    average = total_nll / total_tokens
+    perplexity = math.exp(average) if average < 100 else float("inf")
+    return average, perplexity, total_tokens
+
+
+@torch.no_grad()
+def score_efficiency(model, batch, warmup, repeats, device, dtype):
+    for _ in range(warmup):
+        with torch.autocast(
+            device_type=device.type, dtype=dtype, enabled=device.type == "cuda"
+        ):
+            model(input_ids=batch, attention_mask=None)
+    torch.cuda.synchronize()
+    torch.cuda.reset_peak_memory_stats()
+    start = time.perf_counter()
+    for _ in range(repeats):
+        with torch.autocast(
+            device_type=device.type, dtype=dtype, enabled=device.type == "cuda"
+        ):
+            model(input_ids=batch, attention_mask=None)
+    torch.cuda.synchronize()
+    elapsed = time.perf_counter() - start
+    latency = elapsed / repeats
+    return latency, batch.numel() / latency, torch.cuda.max_memory_allocated()
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--mode", choices=["ppl", "ruler", "efficiency"], required=True)
+    parser.add_argument("--checkpoint", required=True)
+    parser.add_argument("--tokenizer-path", required=True)
+    parser.add_argument("--label", required=True)
+    parser.add_argument("--top-k", nargs="+", type=int, required=True)
+    parser.add_argument("--eval-len", type=int, default=8192)
+    parser.add_argument("--block-size", type=int, default=128)
+    parser.add_argument("--batch-size", type=int, default=1)
+    parser.add_argument("--pretokenized-dir")
+    parser.add_argument("--max-windows", type=int, default=48)
+    parser.add_argument(
+        "--task",
+        choices=["niah_multikey", "niah_multivalue", "vt"],
+        default="niah_multikey",
+    )
+    parser.add_argument(
+        "--depths", nargs="+", type=float, default=[0.1, 0.3, 0.5, 0.7, 0.9]
+    )
+    parser.add_argument("--n-per-depth", type=int, default=100)
+    parser.add_argument("--n-keys", type=int, default=4)
+    parser.add_argument("--n-values", type=int, default=3)
+    parser.add_argument("--hops", type=int, default=4)
+    parser.add_argument("--example-seed", type=int, default=0)
+    parser.add_argument("--warmup", type=int, default=3)
+    parser.add_argument("--repeats", type=int, default=10)
+    parser.add_argument("--device", default=None)
+    parser.add_argument("--dtype", default="bf16")
+    parser.add_argument("--tsv-output", required=True)
+    args = parser.parse_args()
+
+    checkpoint = Path(args.checkpoint)
+    device = resolve_device(args.device)
+    dtype = parse_dtype(args.dtype)
+    tokenizer = load_tokenizer(args.tokenizer_path)
+    output = Path(args.tsv_output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    rows = []
+
+    windows = None
+    examples = None
+    if args.mode in {"ppl", "efficiency"}:
+        windows = build_packed_windows(
+            tokenizer=tokenizer,
+            eval_len=args.eval_len,
+            dataset=None,
+            dataset_config=None,
+            split="train",
+            text_column="text",
+            max_windows=args.max_windows,
+            cache_dir=None,
+            pretokenized_dir=args.pretokenized_dir,
+        )
+    else:
+        rng = random.Random(args.example_seed)
+        examples = {
+            depth: [
+                build_ruler_example(
+                    tokenizer,
+                    args.task,
+                    args.eval_len,
+                    depth,
+                    rng,
+                    args.n_keys,
+                    args.n_values,
+                    args.hops,
+                )
+                for _ in range(args.n_per_depth)
+            ]
+            for depth in args.depths
+        }
+
+    for top_k in args.top_k:
+        model = load_moba(checkpoint, top_k, args.block_size, device, dtype)
+        budget_fraction = top_k / (args.eval_len // args.block_size)
+        if args.mode == "ppl":
+            nll, perplexity, tokens = score_ppl(
+                model, windows, args.batch_size, device, dtype
+            )
+            rows.append((top_k, budget_fraction, nll, perplexity, tokens, len(windows)))
+        elif args.mode == "ruler":
+            for depth, depth_examples in examples.items():
+                exact, token_accuracy = score_ruler(
+                    model, depth_examples, args.batch_size, device, dtype
+                )
+                rows.append(
+                    (top_k, budget_fraction, depth, exact, token_accuracy, len(depth_examples))
+                )
+        else:
+            batch = windows[: args.batch_size].to(device)
+            latency, tokens_per_second, peak_memory = score_efficiency(
+                model, batch, args.warmup, args.repeats, device, dtype
+            )
+            rows.append(
+                (top_k, budget_fraction, latency, tokens_per_second, peak_memory)
+            )
+        del model
+        torch.cuda.empty_cache()
+
+    with output.open("w") as handle:
+        if args.mode == "ppl":
+            handle.write(
+                "label\tcheckpoint\tdeploy_topk\tbudget_fraction\tavg_nll\t"
+                "perplexity\ttokens\twindows\n"
+            )
+            for row in rows:
+                handle.write(
+                    f"{args.label}\t{checkpoint}\t" + "\t".join(map(str, row)) + "\n"
+                )
+        elif args.mode == "ruler":
+            handle.write(
+                "label\tcheckpoint\ttask\tdeploy_topk\tbudget_fraction\tdepth\t"
+                "exact_match\ttoken_acc\tn\n"
+            )
+            for row in rows:
+                handle.write(
+                    f"{args.label}\t{checkpoint}\t{args.task}\t"
+                    + "\t".join(map(str, row))
+                    + "\n"
+                )
+        else:
+            handle.write(
+                "label\tcheckpoint\tdeploy_topk\tbudget_fraction\tlatency_s\t"
+                "tokens_per_second\tpeak_memory_bytes\n"
+            )
+            for row in rows:
+                handle.write(
+                    f"{args.label}\t{checkpoint}\t" + "\t".join(map(str, row)) + "\n"
+                )
+
+
+if __name__ == "__main__":
+    main()

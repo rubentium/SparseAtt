@@ -126,8 +126,30 @@ class Qwen3Model(nn.Module):
                 past_seen_tokens, past_seen_tokens + seq_len, dtype=torch.long, device=input_ids.device
             ).unsqueeze(0).expand(batch_size, -1)
         
-        # Create causal mask
-        if attention_mask is None:
+        # Masking strategy.
+        #
+        # attention_mask=None is the caller's contract for "packed, fully causal,
+        # no padding". In that case dense (and dense_mode) layers skip building an
+        # explicit additive mask and take SDPA's is_causal fast path, which keeps
+        # the Flash backend eligible and applies the causal upper-triangle skip
+        # (~halves attention work). Passing an explicit float mask would instead
+        # force SDPA onto the memory-efficient/math backend with no causal skip.
+        #
+        # Any data-dependent padding detection is done by the caller in eager mode
+        # (see _model_attention_mask in train.py), mirroring how sparse mask indices
+        # are selected outside the compiled graph to avoid graph breaks / recompiles.
+        #
+        # A provided attention_mask tensor is treated as possibly padded and forces
+        # the explicit additive mask path. A KV-cache offset (past_key_values set)
+        # also forces it, because q_len != kv_len breaks is_causal's square-alignment
+        # assumption.
+        packed_causal = attention_mask is None and past_key_values is None
+
+        # Only the explicit-mask path (padding, or KV-cache decode) ever consumes a
+        # concrete padding mask. In the packed_causal fast path it is never read, so
+        # leave attention_mask as None and skip even this allocation. Everything below
+        # that touches attention_mask is guarded by `not packed_causal`.
+        if attention_mask is None and not packed_causal:
             attention_mask = torch.ones(batch_size, seq_len, dtype=torch.bool, device=input_ids.device)
 
         # A sparse layer running in dense_mode behaves like a dense layer for masking purposes.
@@ -136,13 +158,17 @@ class Qwen3Model(nn.Module):
 
         has_any_truly_sparse = any(layer.is_sparse and not layer.self_attn.dense_mode for layer in self.layers)
         has_any_effectively_dense = any(_is_effectively_dense(layer) for layer in self.layers)
-        if has_any_truly_sparse and (attention_mask == 0).any():
+        if has_any_truly_sparse and not packed_causal and (attention_mask == 0).any():
             raise ValueError(
                 "Sparse attention currently supports packed fixed-length batches only"
             )
+
+        # Build the explicit additive causal mask only when the is_causal fast path
+        # cannot be used. When packed_causal is True, dense layers receive
+        # attention_mask=None below and use SDPA is_causal instead.
         causal_mask = (
             self._prepare_causal_mask(attention_mask, hidden_states, past_key_values)
-            if has_any_effectively_dense
+            if (has_any_effectively_dense and not packed_causal)
             else None
         )
         
@@ -293,17 +319,23 @@ class Qwen3ForCausalLM(nn.Module):
             sparse_indices=sparse_indices,
         )
         
-        logits = self.lm_head(hidden_states)
-        
         loss = None
-        if labels is not None:
-            shift_logits = logits[..., :-1, :].contiguous()
-            shift_labels = labels[..., 1:].contiguous()
-            loss = F.cross_entropy(
-                shift_logits.view(-1, self.config.vocab_size),
-                shift_labels.view(-1),
-                ignore_index=-100,
-            )
+        logits = None
+        # Long-context memory saver: chunked cross-entropy never materialises the full
+        # (T, vocab) logits or its gradient (~2x9GB at 32k). Engaged only for seq>8192 with
+        # labels, so all existing <=8k behaviour is unchanged (still returns full logits).
+        if labels is not None and hidden_states.shape[1] > 8192:
+            loss = self._chunked_cross_entropy(hidden_states, labels, chunk_size=4096)
+        else:
+            logits = self.lm_head(hidden_states)
+            if labels is not None:
+                shift_logits = logits[..., :-1, :].contiguous()
+                shift_labels = labels[..., 1:].contiguous()
+                loss = F.cross_entropy(
+                    shift_logits.view(-1, self.config.vocab_size),
+                    shift_labels.view(-1),
+                    ignore_index=-100,
+                )
         
         return {
             "loss": loss,
@@ -313,6 +345,31 @@ class Qwen3ForCausalLM(nn.Module):
             "attentions": all_attentions,
         }
     
+    def _chunked_cross_entropy(self, hidden_states, labels, chunk_size=4096):
+        """Memory-efficient CE: streams the LM head over token chunks with per-chunk
+        gradient checkpointing, so the full (T, vocab) logits and its gradient are never
+        materialised. Numerically identical to a single mean F.cross_entropy."""
+        import torch.utils.checkpoint as _ckpt
+        H = hidden_states.shape[-1]
+        sh = hidden_states[..., :-1, :].reshape(-1, H)
+        sl = labels[..., 1:].reshape(-1)
+        w = self.lm_head.weight
+        n_valid = (sl != -100).sum().clamp(min=1)
+        total = hidden_states.new_zeros(())
+
+        def _chunk_loss(h, lb, weight):
+            lg = F.linear(h, weight)
+            return F.cross_entropy(lg, lb, ignore_index=-100, reduction="sum")
+
+        for i in range(0, sh.shape[0], chunk_size):
+            h = sh[i:i + chunk_size]
+            lb = sl[i:i + chunk_size]
+            if self.training:
+                total = total + _ckpt.checkpoint(_chunk_loss, h, lb, w, use_reentrant=False)
+            else:
+                total = total + _chunk_loss(h, lb, w)
+        return total / n_valid
+
     @torch.no_grad()
     def generate(
         self,

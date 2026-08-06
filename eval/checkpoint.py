@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import fcntl
+import os
 import shutil
 from pathlib import Path
 from typing import Optional
@@ -129,27 +131,81 @@ def export_checkpoint_to_hf_bundle(
         raise FileNotFoundError(f"Tokenizer/base-model directory not found: {tokenizer_dir}")
 
     export_dir = Path(export_root) / checkpoint_dir.parent.name / checkpoint_dir.name
-    if export_dir.exists():
-        shutil.rmtree(export_dir)
-    export_dir.mkdir(parents=True, exist_ok=True)
+    export_dir.parent.mkdir(parents=True, exist_ok=True)
+    required_files = (
+        "config.json",
+        "generation_config.json",
+        "pytorch_model.bin",
+        "eval_export_metadata.json",
+    )
 
-    _copy_hf_support_files(tokenizer_dir, export_dir)
+    def export_is_complete() -> bool:
+        return all(
+            (export_dir / filename).is_file()
+            and (export_dir / filename).stat().st_size > 0
+            for filename in required_files
+        )
 
-    config = _merged_hf_config(tokenizer_dir, checkpoint_dir, force_dense=force_dense)
-    with open(export_dir / "config.json", "w", encoding="utf-8") as handle:
-        json.dump(config, handle, indent=2)
+    lock_path = export_dir.parent / f".{export_dir.name}.export.lock"
+    with open(lock_path, "w", encoding="utf-8") as lock_handle:
+        fcntl.flock(lock_handle, fcntl.LOCK_EX)
+        if export_is_complete():
+            return export_dir
 
-    checkpoint_state = torch.load(checkpoint_dir / "model.pt", map_location="cpu", weights_only=True)
-    normalized_state = _normalize_state_dict(checkpoint_state)
-    torch.save(normalized_state, export_dir / "pytorch_model.bin")
+        temporary_dir = export_dir.parent / f".{export_dir.name}.tmp-{os.getpid()}"
+        if temporary_dir.exists():
+            shutil.rmtree(temporary_dir)
+        temporary_dir.mkdir(parents=True)
 
-    metadata = {
-        "source_checkpoint": str(checkpoint_dir.resolve()),
-        "source_tokenizer": str(tokenizer_dir.resolve()),
-        "force_dense": force_dense,
-    }
-    with open(export_dir / "eval_export_metadata.json", "w", encoding="utf-8") as handle:
-        json.dump(metadata, handle, indent=2)
+        try:
+            _copy_hf_support_files(tokenizer_dir, temporary_dir)
+
+            config = _merged_hf_config(
+                tokenizer_dir, checkpoint_dir, force_dense=force_dense
+            )
+            with open(
+                temporary_dir / "config.json", "w", encoding="utf-8"
+            ) as handle:
+                json.dump(config, handle, indent=2)
+
+            generation_config = {
+                key: config[key]
+                for key in ("bos_token_id", "eos_token_id", "pad_token_id")
+                if key in config
+            }
+            with open(
+                temporary_dir / "generation_config.json",
+                "w",
+                encoding="utf-8",
+            ) as handle:
+                json.dump(generation_config, handle, indent=2)
+
+            checkpoint_state = torch.load(
+                checkpoint_dir / "model.pt",
+                map_location="cpu",
+                weights_only=True,
+            )
+            normalized_state = _normalize_state_dict(checkpoint_state)
+            torch.save(normalized_state, temporary_dir / "pytorch_model.bin")
+
+            metadata = {
+                "source_checkpoint": str(checkpoint_dir.resolve()),
+                "source_tokenizer": str(tokenizer_dir.resolve()),
+                "force_dense": force_dense,
+            }
+            with open(
+                temporary_dir / "eval_export_metadata.json",
+                "w",
+                encoding="utf-8",
+            ) as handle:
+                json.dump(metadata, handle, indent=2)
+
+            if export_dir.exists():
+                shutil.rmtree(export_dir)
+            temporary_dir.rename(export_dir)
+        finally:
+            if temporary_dir.exists():
+                shutil.rmtree(temporary_dir)
 
     return export_dir
 

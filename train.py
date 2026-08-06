@@ -98,6 +98,7 @@ class TrainConfig:
     sparse_val_dense_compare: bool = False
     sparse_layer_indices: Optional[List[int]] = None
     sparse_mask_cache_dir: Optional[str] = None
+    sparse_mask_seed: int = 0
     dense_mode: bool = False
     dense_step_intervals: Optional[List[List[int]]] = None
     
@@ -167,6 +168,9 @@ class TrainConfig:
         config.sparse_mask_pool_size = attention_cfg.get(
             "sparse_mask_pool_size",
             data.get("sparse_mask_pool_size", config.sparse_mask_pool_size),
+        )
+        config.sparse_mask_seed = attention_cfg.get(
+            "sparse_mask_seed", data.get("sparse_mask_seed", config.sparse_mask_seed)
         )
         config.sparse_val_dense_compare = attention_cfg.get(
             "sparse_val_dense_compare",
@@ -481,6 +485,24 @@ def _unwrap_base_model(model):
     return unwrapped._orig_mod if hasattr(unwrapped, "_orig_mod") else unwrapped
 
 
+def _model_attention_mask(attention_mask):
+    """Map a batch attention mask to what the model should receive.
+
+    Returns ``None`` for fully-unpadded (packed) batches so dense / dense_mode
+    attention layers take SDPA's ``is_causal`` fast path (keeps the Flash backend
+    eligible and applies the causal upper-triangle skip). Returns the mask
+    unchanged when padding is present so the explicit additive mask is built.
+
+    The padding check runs here in eager mode — deliberately outside the compiled
+    model — so it never introduces a graph break / recompile in the hot forward.
+    Loss masking is unaffected: labels already carry ``-100`` for padded positions,
+    so dropping an all-ones attention mask does not change the loss.
+    """
+    if attention_mask is None:
+        return None
+    return attention_mask if bool((attention_mask == 0).any()) else None
+
+
 def _sample_sparse_indices(model, config: TrainConfig, mask_rng: Optional[np.random.RandomState]):
     if config.attention_type != "sparse_stochastic":
         return None
@@ -547,7 +569,7 @@ def evaluate(
     dense_active = False
     if step_for_mode is not None:
         dense_active = _apply_dense_mode_for_step(model, config, step_for_mode, dense_step_intervals)
-    
+
     with torch.no_grad():
         for batch in eval_loader:
             if num_batches >= max_eval_batches:
@@ -565,7 +587,7 @@ def evaluate(
             with torch.amp.autocast("cuda", dtype=autocast_dtype):
                 outputs = model(
                     input_ids=input_ids,
-                    attention_mask=attention_mask,
+                    attention_mask=_model_attention_mask(attention_mask),
                     labels=labels,
                     sparse_indices=sparse_indices,
                 )
@@ -911,6 +933,7 @@ def train(config: TrainConfig):
         "sparse_block_size": int(config.sparse_block_size),
         "sparse_num_random_blocks": int(config.sparse_num_random_blocks),
         "sparse_mask_pool_size": int(config.sparse_mask_pool_size),
+        "sparse_mask_seed": int(config.sparse_mask_seed),
         "sparse_max_seq_length": int(config.max_seq_length),
         "sparse_layer_indices": config.sparse_layer_indices,
         "sparse_mask_cache_dir": config.sparse_mask_cache_dir,
@@ -1049,7 +1072,7 @@ def train(config: TrainConfig):
         # broadcast_buffers=False: _rt_pool is int16 (NCCL unsupported) and is
         # rebuilt independently per rank each run, so broadcasting it is wrong anyway.
         model = DDP(model, device_ids=[local_rank], output_device=local_rank, broadcast_buffers=False)
-    
+
     # Create dataset and dataloader
     if is_main_process(rank):
         print(f"Loading dataset from {config.train_path}...")
@@ -1300,7 +1323,7 @@ def train(config: TrainConfig):
             with torch.amp.autocast("cuda", dtype=autocast_dtype):
                 outputs = model(
                     input_ids=input_ids,
-                    attention_mask=attention_mask,
+                    attention_mask=_model_attention_mask(attention_mask),
                     labels=labels,
                     sparse_indices=sparse_indices,
                 )

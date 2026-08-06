@@ -39,6 +39,9 @@ class Qwen3Config:
     sparse_layer_indices: Optional[List[int]] = None
     # Directory to cache pre-built block masks (one file per layer). If None, masks are rebuilt every run.
     sparse_mask_cache_dir: Optional[str] = None
+    # Seed offset for the frozen (pool_size=1) fixed mask. 0 = legacy (layer-index only).
+    # Distinct values yield distinct fixed masks (fixed-mask seeds).
+    sparse_mask_seed: int = 0
 
     def is_layer_sparse(self, layer_idx: int) -> bool:
         """Return True if this layer should use sparse stochastic attention."""

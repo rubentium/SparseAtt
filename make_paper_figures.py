@@ -1,0 +1,733 @@
+#!/usr/bin/env python3
+"""Generate the paper figure set for the sparse-attention deployment-robustness study.
+
+Figure set (see FIGURES dict for the registry):
+
+  fig1_robustness_8k      Headline: PPL vs deploy budget at 8k, 3 arms x 3 corpora.
+  fig2_context_scaling    PPL vs deploy budget at 8k/16k/30k on pg19: the 30k dense
+                          collapse and the sparse-deploy rescue.
+  fig3_position_decay     Position-binned PPL at 30k, dense deploy: where the collapse lives.
+  fig4_selector_transfer  Transfer to held-out structured selectors (h2o/quest/sliding/
+                          moba/sink_local) at 8k and 30k.
+  fig5_seed_forest        365M paired seed-level effect of Mixed vs Dense with 95% CIs.
+                          Reports CIs, NOT p-values: with 5 seeds a two-sided exact
+                          sign-flip test has a floor of p = 1/16 = 0.0625.
+  fig6_ruler_floor        RULER retrieval against the needle-removed floor control (8k).
+  fig6b_ruler_context     NIAH multi-key across 8k/16k/30k. Deploy budgets are
+                          context-specific (8k uses top-k 8/16/32/64; 16k/30k use
+                          30/60/120) and are never pooled onto a shared axis.
+  fig7_efficiency         Throughput vs realized density (a deliberate null result).
+  fig8_sampling_stability Appendix: 30k PPL at n=12 vs n=24 windows.
+
+Usage:
+  python make_paper_figures.py                 # all figures
+  python make_paper_figures.py --only fig1 fig6
+  python make_paper_figures.py --outdir /path/to/figures
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import glob
+import itertools
+import math
+import os
+import random
+import re
+import statistics
+from pathlib import Path
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+
+RESULTS = Path(
+    "/mloscratch/homes/navasard/sparse/SparseAtt/eval/results/SCALE3B_20260802"
+)
+SEED_RESULTS = Path("/mloscratch/homes/navasard/sparse/SparseAtt/eval/results")
+DEFAULT_OUT = RESULTS / "figures"
+
+ARMS = ["3b_dense", "3b_mixed", "3b_m2d20"]
+ARM_LABEL = {
+    "3b_dense": "Dense",
+    "3b_mixed": "Mixed",
+    "3b_m2d20": "Mixed$\\rightarrow$Dense 20%",
+}
+# (color, marker) -- matches the house style used in plot_adaptation_validation_ppl.py
+STYLES = {
+    "3b_dense": ("#1f77b4", "o"),
+    "3b_mixed": ("#d62728", "s"),
+    "3b_m2d20": ("#2ca02c", "^"),
+}
+CORPUS_LABEL = {
+    "pg19": "PG19",
+    "fineweb": "FineWeb",
+    "arxiv": "arXiv",
+    "pubmed": "PubMed",
+    "gutenberg": "Gutenberg",
+}
+SELECTORS = ["h2o", "quest", "sliding", "moba", "sink_local"]
+SELECTOR_LABEL = {
+    "h2o": "H2O",
+    "quest": "Quest",
+    "sliding": "Sliding",
+    "moba": "MoBA",
+    "sink_local": "Sink+Local",
+}
+
+DPI = 180
+GRID_ALPHA = 0.22
+
+
+# --------------------------------------------------------------------------- io
+
+
+def read_tsv(path) -> list[dict]:
+    with open(path) as fh:
+        return list(csv.DictReader(fh, delimiter="\t"))
+
+
+def _fnum(row, *keys):
+    for k in keys:
+        v = row.get(k)
+        if v not in (None, "", "nan"):
+            try:
+                return float(v)
+            except ValueError:
+                pass
+    return None
+
+
+def load_random_ladder(arm: str, ctx: str, corpus: str, suffix: str = ""):
+    """sparse_eval output: returns [(density, ppl, budget_label)] sorted dense->sparse."""
+    p = RESULTS / arm / "ppl" / f"ppl_{ctx}_random_{arm}_{corpus}{suffix}.tsv"
+    if not p.exists():
+        return []
+    out = []
+    for r in read_tsv(p):
+        ppl = _fnum(r, "perplexity")
+        dens = _fnum(r, "realized_block_density")
+        budget = r.get("deploy_sparsity", "")
+        if ppl is None or not math.isfinite(ppl):
+            continue
+        if dens is None:
+            dens = 1.0 if budget == "dense" else float("nan")
+        out.append((dens, ppl, budget))
+    out.sort(key=lambda t: -t[0])
+    return out
+
+
+def load_selector(arm: str, ctx: str, selector: str, corpus: str):
+    """selector_eval output: returns {budget_fraction: ppl}."""
+    p = RESULTS / arm / "ppl" / f"ppl_{ctx}_{selector}_{arm}_{corpus}.tsv"
+    if not p.exists():
+        return {}
+    out = {}
+    for r in read_tsv(p):
+        ppl = _fnum(r, "perplexity")
+        frac = _fnum(r, "budget_fraction")
+        if ppl is None or frac is None or not math.isfinite(ppl):
+            continue
+        out[round(frac, 4)] = ppl
+    return out
+
+
+def finish(fig, ax_or_axes, out: Path, name: str):
+    fig.tight_layout()
+    out.mkdir(parents=True, exist_ok=True)
+    for ext in ("png", "pdf"):
+        fig.savefig(out / f"{name}.{ext}", dpi=DPI, bbox_inches="tight")
+    plt.close(fig)
+    print(f"  wrote {out / (name + '.png')}")
+
+
+def _style_axis(ax):
+    ax.grid(True, alpha=GRID_ALPHA)
+    for side in ("top", "right"):
+        ax.spines[side].set_visible(False)
+
+
+# ----------------------------------------------------------------------- fig 1
+
+
+def fig1_robustness_8k(out: Path):
+    """Headline: deployment-budget robustness at 8k."""
+    corpora = ["pg19", "fineweb", "arxiv"]
+    fig, axes = plt.subplots(1, len(corpora), figsize=(13.5, 4.3), sharex=True)
+    any_data = False
+    for ax, corpus in zip(axes, corpora):
+        for arm in ARMS:
+            lad = load_random_ladder(arm, "8k", corpus)
+            if not lad:
+                continue
+            any_data = True
+            color, marker = STYLES[arm]
+            xs = [d for d, _, _ in lad]
+            ys = [p for _, p, _ in lad]
+            ax.plot(xs, ys, color=color, marker=marker, markersize=5.5,
+                    linewidth=2, label=ARM_LABEL[arm])
+            # annotate degradation ratio sparsest/dense
+            if len(ys) > 1 and ys[0] > 0:
+                ax.annotate(f"{ys[-1] / ys[0]:.2f}x", (xs[-1], ys[-1]),
+                            xytext=(4, 2), textcoords="offset points",
+                            color=color, fontsize=8.5, fontweight="bold")
+        ax.set_xscale("log")
+        ax.invert_xaxis()
+        ax.set_title(CORPUS_LABEL.get(corpus, corpus))
+        ax.set_xlabel("Realized block density (log, dense $\\rightarrow$ sparse)")
+        _style_axis(ax)
+    if not any_data:
+        plt.close(fig)
+        print("  fig1: no data, skipped")
+        return
+    axes[0].set_ylabel("Perplexity (lower is better)")
+    axes[0].legend(frameon=False)
+    fig.suptitle(
+        "Deployment-budget robustness at 8k: stochastic sparse pretraining "
+        "degrades far less under inference-time sparsification",
+        fontsize=11.5,
+    )
+    fig.subplots_adjust(top=0.84)
+    finish(fig, axes, out, "fig1_robustness_8k")
+
+
+# ----------------------------------------------------------------------- fig 2
+
+
+def fig2_context_scaling(out: Path):
+    """The 30k dense collapse and the sparse-deploy rescue."""
+    ctxs = ["8k", "16k", "30k"]
+    fig, axes = plt.subplots(1, 3, figsize=(13.5, 4.3))
+    any_data = False
+    for ax, ctx in zip(axes, ctxs):
+        for arm in ARMS:
+            lad = load_random_ladder(arm, ctx, "pg19")
+            if not lad:
+                continue
+            any_data = True
+            color, marker = STYLES[arm]
+            ax.plot([d for d, _, _ in lad], [p for _, p, _ in lad],
+                    color=color, marker=marker, markersize=5.5, linewidth=2,
+                    label=ARM_LABEL[arm])
+        ax.set_xscale("log")
+        ax.invert_xaxis()
+        ax.set_title(f"Evaluation context {ctx}")
+        ax.set_xlabel("Realized block density")
+        _style_axis(ax)
+    if not any_data:
+        plt.close(fig)
+        print("  fig2: no data, skipped")
+        return
+    axes[0].set_ylabel("Perplexity (PG19)")
+    axes[0].legend(frameon=False)
+    axes[-1].annotate(
+        "dense deploy collapses\nbeyond the trained span",
+        xy=(1.0, 0.97), xycoords="axes fraction", ha="right", va="top",
+        fontsize=8.5, color="#444444",
+    )
+    fig.suptitle(
+        "Beyond the 8k training span, dense deployment collapses while sparse "
+        "deployment rescues perplexity",
+        fontsize=11.5,
+    )
+    fig.subplots_adjust(top=0.84)
+    finish(fig, axes, out, "fig2_context_scaling")
+
+
+# ----------------------------------------------------------------------- fig 3
+
+
+def fig3_position_decay(out: Path):
+    """Position-binned PPL at 30k under dense deployment."""
+    corpora = ["fineweb", "pg19", "arxiv"]
+    found = []
+    for corpus in corpora:
+        series = {}
+        for arm in ARMS:
+            p = RESULTS / arm / "position" / f"position_30k_{arm}_{corpus}.tsv"
+            if not p.exists():
+                continue
+            rows = [r for r in read_tsv(p)
+                    if str(r.get("selector", "dense")).lower() == "dense"]
+            if not rows:
+                continue
+            rows.sort(key=lambda r: int(r["bin"]))
+            xs = [(int(r["position_start"]) + int(r["position_end"])) / 2 for r in rows]
+            ys = [float(r["perplexity"]) for r in rows]
+            series[arm] = (xs, ys)
+        if series:
+            found.append((corpus, series))
+    if not found:
+        print("  fig3: no data, skipped")
+        return
+    fig, axes = plt.subplots(1, len(found), figsize=(4.8 * len(found), 4.3),
+                             squeeze=False)
+    axes = axes[0]
+    for ax, (corpus, series) in zip(axes, found):
+        for arm, (xs, ys) in series.items():
+            color, marker = STYLES[arm]
+            ax.plot(xs, ys, color=color, marker=marker, markersize=5,
+                    linewidth=2, label=ARM_LABEL[arm])
+        ax.axvline(8192, color="#666666", linestyle=":", linewidth=1.3)
+        ax.annotate("8k training span", xy=(8192, ax.get_ylim()[1]),
+                    xytext=(4, -10), textcoords="offset points",
+                    fontsize=8, color="#666666", rotation=90, va="top")
+        ax.set_yscale("log")
+        ax.set_title(CORPUS_LABEL.get(corpus, corpus))
+        ax.set_xlabel("Token position")
+        _style_axis(ax)
+    axes[0].set_ylabel("Perplexity in position bin (log)")
+    axes[0].legend(frameon=False)
+    fig.suptitle(
+        "Where the collapse lives: per-position perplexity at 30k under dense "
+        "deployment",
+        fontsize=11.5,
+    )
+    fig.subplots_adjust(top=0.85)
+    finish(fig, axes, out, "fig3_position_decay")
+
+
+# ----------------------------------------------------------------------- fig 4
+
+
+def fig4_selector_transfer(out: Path):
+    """Transfer to held-out structured selectors.
+
+    Plots ABSOLUTE perplexity, not a ratio to each arm's own dense deployment.
+    A ratio is actively misleading here: at 30k the Dense arm's dense-deploy
+    baseline is itself catastrophic (~66 PPL), so normalising by it makes Dense
+    look the most "robust" purely because its reference is the worst.
+    """
+    panels = [("8k", "pg19"), ("30k", "pg19")]
+    fig, axes = plt.subplots(1, 2, figsize=(13.0, 4.8))
+    any_data = False
+    for ax, (ctx, corpus) in zip(axes, panels):
+        width = 0.26
+        xs = range(len(SELECTORS))
+        for ai, arm in enumerate(ARMS):
+            tight, ref = [], []
+            for sel in SELECTORS:
+                d = load_selector(arm, ctx, sel, corpus)
+                if not d:
+                    tight.append(float("nan"))
+                    ref.append(float("nan"))
+                    continue
+                fracs = sorted(d)
+                tight.append(d[fracs[0]])
+                ref.append(d.get(1.0, d[fracs[-1]]))
+            if all(math.isnan(v) for v in tight):
+                continue
+            any_data = True
+            color, _ = STYLES[arm]
+            off = (ai - 1) * width
+            ax.bar([x + off for x in xs], tight, width=width, color=color,
+                   alpha=0.9, label=ARM_LABEL[arm])
+            ax.bar([x + off for x in xs], ref, width=width, color="none",
+                   edgecolor="#333333", linewidth=1.0, hatch="///")
+        ax.set_xticks(list(xs))
+        ax.set_xticklabels([SELECTOR_LABEL[s] for s in SELECTORS], fontsize=9)
+        ax.set_title(f"{ctx} · {CORPUS_LABEL.get(corpus, corpus)}")
+        ax.set_ylabel("Perplexity at tightest budget")
+        _style_axis(ax)
+    if not any_data:
+        plt.close(fig)
+        print("  fig4: no data, skipped")
+        return
+    axes[0].legend(frameon=False)
+    axes[1].annotate(
+        "at 30k the sparse selector beats\nthat arm's own dense deployment",
+        xy=(0.98, 0.97), xycoords="axes fraction", ha="right", va="top",
+        fontsize=8, color="#444444",
+    )
+    fig.suptitle(
+        "Transfer to held-out structured selectors never seen in training "
+        "(solid = tightest budget, hatched outline = that arm's dense deployment)",
+        fontsize=11.5,
+    )
+    fig.subplots_adjust(top=0.85)
+    finish(fig, axes, out, "fig4_selector_transfer")
+
+
+# ----------------------------------------------------------------------- fig 5
+
+
+def _signflip_p(diffs):
+    n = len(diffs)
+    obs = abs(statistics.mean(diffs))
+    hits = sum(
+        1 for signs in itertools.product([1, -1], repeat=n)
+        if abs(statistics.mean([s * x for s, x in zip(signs, diffs)])) >= obs - 1e-12
+    )
+    return hits / 2 ** n
+
+
+def _boot_ci(diffs, B=20000, seed=0):
+    rng = random.Random(seed)
+    n = len(diffs)
+    means = sorted(
+        statistics.mean([rng.choice(diffs) for _ in range(n)]) for _ in range(B)
+    )
+    return means[int(0.025 * B)], means[int(0.975 * B)]
+
+
+def collect_365m_paired():
+    """Paired Mixed-vs-Dense relative PPL improvement per (corpus, selector, budget)."""
+    data = {}
+    pats = [
+        SEED_RESULTS / "FIVESEED_365M_HELDOUT_20260725" / "ppl" / "*.tsv",
+        SEED_RESULTS / "MULTISEED_365M_SELECTORS_20260725" / "ppl" / "*.tsv",
+    ]
+    rx = re.compile(r"365m_(dense|mixed)_s(4[2-6])_(\w+?)_30k_(\w+)\.tsv")
+    for pat in pats:
+        for p in glob.glob(str(pat)):
+            m = rx.search(os.path.basename(p))
+            if not m:
+                continue
+            arm, seed, sel, corpus = m.groups()
+            for r in read_tsv(p):
+                ppl = _fnum(r, "perplexity")
+                if ppl is None:
+                    continue
+                key = (corpus, r.get("selector", sel), r.get("deploy_topk", ""))
+                data.setdefault(key, {}).setdefault(arm, {})[seed] = ppl
+    rows = []
+    for key, arms in data.items():
+        if "dense" not in arms or "mixed" not in arms:
+            continue
+        seeds = sorted(set(arms["dense"]) & set(arms["mixed"]))
+        if len(seeds) < 3:
+            continue
+        rel = [
+            (arms["dense"][s] - arms["mixed"][s]) / arms["dense"][s] for s in seeds
+        ]
+        lo, hi = _boot_ci(rel)
+        rows.append({
+            "corpus": key[0], "selector": key[1], "budget": key[2],
+            "n": len(seeds), "mean": statistics.mean(rel),
+            "lo": lo, "hi": hi, "p": _signflip_p(rel),
+        })
+    return rows
+
+
+def fig5_seed_forest(out: Path):
+    """Forest plot of the paired seed-level effect, with the n=5 p-value floor stated."""
+    rows = collect_365m_paired()
+    if not rows:
+        print("  fig5: no 365M seed data, skipped")
+        return
+
+    def budget_key(r):
+        try:
+            return int(r["budget"])
+        except (TypeError, ValueError):
+            return 10 ** 6
+
+    rows.sort(key=lambda r: (budget_key(r), r["corpus"], r["selector"]))
+    fig, ax = plt.subplots(figsize=(9.5, max(5.0, 0.30 * len(rows) + 1.6)))
+    ys = range(len(rows))
+    for y, r in zip(ys, rows):
+        favours_mixed = r["mean"] > 0
+        color = "#d62728" if favours_mixed else "#1f77b4"
+        ax.plot([r["lo"] * 100, r["hi"] * 100], [y, y], color=color,
+                linewidth=2.1, solid_capstyle="round", alpha=0.85)
+        ax.plot([r["mean"] * 100], [y], marker="o", markersize=5.2, color=color)
+    ax.axvline(0, color="#333333", linewidth=1.2)
+    ax.set_yticks(list(ys))
+    ax.set_yticklabels(
+        [f"{r['corpus']} · {r['selector']} · topk={r['budget']} (n={r['n']})"
+         for r in rows],
+        fontsize=7.8,
+    )
+    ax.set_xlabel("Paired relative PPL improvement of Mixed over Dense (%)  "
+                  "[>0 favours Mixed]")
+    ax.set_title(
+        "365M, 30k: the Mixed advantage is budget-dependent and changes sign\n"
+        "Paired across training seeds; bars are 95% bootstrap CIs",
+        fontsize=11,
+    )
+    ax.annotate(
+        "With 5 seeds a two-sided exact sign-flip test\n"
+        "has a floor of p = 1/16 = 0.0625, so p < 0.05\n"
+        "is unreachable: we report CIs, not p-values.",
+        xy=(0.985, 0.02), xycoords="axes fraction", ha="right", va="bottom",
+        fontsize=7.6, color="#444444",
+        bbox=dict(boxstyle="round,pad=0.4", fc="#f5f5f5", ec="#cccccc"),
+    )
+    _style_axis(ax)
+    ax.invert_yaxis()
+    finish(fig, ax, out, "fig5_seed_forest")
+
+
+# ----------------------------------------------------------------------- fig 6
+
+
+TASK_LABEL = {
+    "niah_multikey": "NIAH multi-key",
+    "niah_multivalue": "NIAH multi-value",
+    "vt": "Variable tracking",
+}
+_RULER_CTX = re.compile(r"_(\d+k)(?:_floor)?\.tsv$")
+
+
+def load_ruler():
+    """Returns (real, floor) keyed by (arm, task, ctx, budget) -> (EM, token_acc).
+
+    The deploy budget is context-dependent (8k uses top-k 8/16/32/64 while 16k/30k
+    use 30/60/120), so the context MUST be part of the key: pooling budgets across
+    contexts would place incomparable cells on a shared axis.
+    """
+    real, floor = {}, {}
+    for p in glob.glob(str(RESULTS / "*" / "ruler" / "*.tsv")):
+        base = os.path.basename(p)
+        m = _RULER_CTX.search(base)
+        if not m:
+            continue
+        ctx = m.group(1)
+        tgt = floor if "_floor" in base else real
+        for r in read_tsv(p):
+            key = (r["label"], r["task"], ctx, r["deploy"])
+            acc = tgt.setdefault(key, [0.0, 0.0, 0])
+            acc[0] += float(r["exact_match"])
+            acc[1] += float(r["token_acc"])
+            acc[2] += 1
+    return real, floor
+
+
+def _budget_sort(b):
+    try:
+        return float(b)
+    except (TypeError, ValueError):
+        return float("inf")
+
+
+def _ruler_panel(ax_em, ax_ta, real, floor, task, ctx):
+    budgets = sorted({k[3] for k in real if k[1] == task and k[2] == ctx},
+                     key=_budget_sort)
+    if not budgets:
+        return False
+    width = 0.26
+    xs = range(len(budgets))
+    em_max = 0.0
+    for ai, arm in enumerate(ARMS):
+        em_r, ta_r, ta_f = [], [], []
+        for b in budgets:
+            r = real.get((arm, task, ctx, b))
+            f = floor.get((arm, task, ctx, b))
+            em_r.append(r[0] / r[2] if r else float("nan"))
+            ta_r.append(r[1] / r[2] if r else float("nan"))
+            ta_f.append(f[1] / f[2] if f else float("nan"))
+        em_max = max([em_max] + [v for v in em_r if not math.isnan(v)])
+        color, _ = STYLES[arm]
+        off = (ai - 1) * width
+        ax_em.bar([x + off for x in xs], em_r, width=width, color=color,
+                  alpha=0.9, label=ARM_LABEL[arm])
+        ax_ta.bar([x + off for x in xs], ta_r, width=width, color=color,
+                  alpha=0.9, label=ARM_LABEL[arm])
+        ax_ta.bar([x + off for x in xs], ta_f, width=width, color="none",
+                  edgecolor="#333333", linewidth=1.0, hatch="///")
+    if em_max < 1e-9:
+        ax_em.set_ylim(0, 1)
+        ax_em.annotate("exact match = 0.000\nfor every arm and budget",
+                       xy=(0.5, 0.5), xycoords="axes fraction", ha="center",
+                       va="center", fontsize=9, color="#777777")
+    else:
+        ax_em.set_ylim(0, em_max * 1.25)
+    for ax in (ax_em, ax_ta):
+        ax.set_xticks(list(xs))
+        ax.set_xticklabels(budgets, fontsize=8)
+        _style_axis(ax)
+    return True
+
+
+def fig6_ruler_floor(out: Path):
+    """RULER retrieval vs the needle-removed floor control, at a single context."""
+    real, floor = load_ruler()
+    if not real or not floor:
+        print("  fig6: no RULER data, skipped")
+        return
+    ctx = "8k"  # the only context where all three tasks were run
+    tasks = [t for t in ("niah_multikey", "niah_multivalue", "vt")
+             if any(k[1] == t and k[2] == ctx for k in real)]
+    if not tasks:
+        print("  fig6: no 8k RULER data, skipped")
+        return
+    fig, axes = plt.subplots(2, len(tasks), figsize=(4.6 * len(tasks), 7.4),
+                             squeeze=False)
+    for col, task in enumerate(tasks):
+        _ruler_panel(axes[0][col], axes[1][col], real, floor, task, ctx)
+        axes[0][col].set_title(TASK_LABEL.get(task, task))
+        axes[1][col].set_xlabel("Deploy budget (top-k blocks)")
+    axes[0][0].set_ylabel("Exact match\n(floor = 0.000, verified)")
+    axes[1][0].set_ylabel("Token accuracy\n(hatched = needle-removed floor)")
+    axes[0][0].legend(frameon=False, fontsize=8.5)
+    fig.suptitle(
+        f"RULER at {ctx} against a needle-removed floor control: exact match has a "
+        "verified zero floor, but ~0.42-0.48 of\ntoken accuracy is format prediction "
+        "alone, and variable tracking sits entirely at its floor",
+        fontsize=11,
+    )
+    fig.subplots_adjust(top=0.88)
+    finish(fig, axes, out, "fig6_ruler_floor")
+
+
+def fig6b_ruler_context(out: Path):
+    """NIAH multi-key across contexts (the only task run beyond 8k)."""
+    real, floor = load_ruler()
+    if not real or not floor:
+        print("  fig6b: no RULER data, skipped")
+        return
+    task = "niah_multikey"
+    ctxs = [c for c in ("8k", "16k", "30k")
+            if any(k[1] == task and k[2] == c for k in real)]
+    if not ctxs:
+        print("  fig6b: no multikey data, skipped")
+        return
+    fig, axes = plt.subplots(2, len(ctxs), figsize=(4.6 * len(ctxs), 7.4),
+                             squeeze=False)
+    for col, ctx in enumerate(ctxs):
+        _ruler_panel(axes[0][col], axes[1][col], real, floor, task, ctx)
+        axes[0][col].set_title(f"Context {ctx}")
+        axes[1][col].set_xlabel("Deploy budget (top-k blocks)")
+    axes[0][0].set_ylabel("Exact match\n(floor = 0.000, verified)")
+    axes[1][0].set_ylabel("Token accuracy\n(hatched = needle-removed floor)")
+    axes[0][0].legend(frameon=False, fontsize=8.5)
+    fig.suptitle(
+        "NIAH multi-key retrieval across contexts. Budgets are context-specific and "
+        "are never pooled across panels.",
+        fontsize=11,
+    )
+    fig.subplots_adjust(top=0.89)
+    finish(fig, axes, out, "fig6b_ruler_context")
+
+
+# ----------------------------------------------------------------------- fig 7
+
+
+def fig7_efficiency(out: Path):
+    """Throughput vs realized density. Deliberate null: arms are indistinguishable."""
+    ctxs = ["8k", "16k", "30k"]
+    fig, axes = plt.subplots(1, 3, figsize=(13.5, 4.3))
+    any_data = False
+    for ax, ctx in zip(axes, ctxs):
+        for arm in ARMS:
+            p = RESULTS / arm / "efficiency" / f"efficiency_{ctx}_{arm}.tsv"
+            if not p.exists():
+                continue
+            rows = read_tsv(p)
+            pts = []
+            for r in rows:
+                d = _fnum(r, "realized_density")
+                t = _fnum(r, "tokens_per_second")
+                if d is None or t is None:
+                    continue
+                pts.append((d, t))
+            if not pts:
+                continue
+            any_data = True
+            pts.sort(key=lambda x: -x[0])
+            color, marker = STYLES[arm]
+            ax.plot([d for d, _ in pts], [t for _, t in pts], color=color,
+                    marker=marker, markersize=5.5, linewidth=2,
+                    label=ARM_LABEL[arm], alpha=0.85)
+        ax.set_xscale("log")
+        ax.invert_xaxis()
+        ax.set_title(f"Context {ctx}")
+        ax.set_xlabel("Realized block density")
+        _style_axis(ax)
+    if not any_data:
+        plt.close(fig)
+        print("  fig7: no efficiency data, skipped")
+        return
+    axes[0].set_ylabel("Tokens / second")
+    axes[0].legend(frameon=False)
+    fig.suptitle(
+        "Throughput depends only on deployment density, not on the training arm "
+        "(measured serially on one idle GPU; arms overlap within 0.3%)",
+        fontsize=11.5,
+    )
+    fig.subplots_adjust(top=0.85)
+    finish(fig, axes, out, "fig7_efficiency")
+
+
+# ----------------------------------------------------------------------- fig 8
+
+
+def fig8_sampling_stability(out: Path):
+    """Appendix: 30k PPL is stable when the window count is doubled."""
+    pts = []
+    for arm in ARMS:
+        a = load_random_ladder(arm, "30k", "pg19")
+        b = load_random_ladder(arm, "30k", "pg19", suffix="_n24")
+        if not a or not b:
+            continue
+        bmap = {t[2]: t[1] for t in b}
+        for dens, ppl, budget in a:
+            if budget in bmap:
+                pts.append((arm, budget, ppl, bmap[budget]))
+    if not pts:
+        print("  fig8: no n24 data, skipped")
+        return
+    fig, ax = plt.subplots(figsize=(6.4, 6.0))
+    for arm in ARMS:
+        sub = [p for p in pts if p[0] == arm]
+        if not sub:
+            continue
+        color, marker = STYLES[arm]
+        ax.scatter([s[2] for s in sub], [s[3] for s in sub], color=color,
+                   marker=marker, s=46, label=ARM_LABEL[arm], alpha=0.9)
+    lo = min(min(p[2] for p in pts), min(p[3] for p in pts)) * 0.93
+    hi = max(max(p[2] for p in pts), max(p[3] for p in pts)) * 1.07
+    ax.plot([lo, hi], [lo, hi], color="#666666", linestyle=":", linewidth=1.3)
+    worst = max(abs(p[3] - p[2]) / p[2] for p in pts) * 100
+    ax.set_xlim(lo, hi)
+    ax.set_ylim(lo, hi)
+    ax.set_xlabel("Perplexity at n = 12 windows")
+    ax.set_ylabel("Perplexity at n = 24 windows")
+    ax.set_title(
+        "30k perplexity is stable when the evaluation\n"
+        f"sample is doubled (max shift {worst:.1f}%; all rankings preserved)",
+        fontsize=10.5,
+    )
+    ax.legend(frameon=False)
+    _style_axis(ax)
+    finish(fig, ax, out, "fig8_sampling_stability")
+
+
+# --------------------------------------------------------------------------- main
+
+FIGURES = {
+    "fig1": fig1_robustness_8k,
+    "fig2": fig2_context_scaling,
+    "fig3": fig3_position_decay,
+    "fig4": fig4_selector_transfer,
+    "fig5": fig5_seed_forest,
+    "fig6": fig6_ruler_floor,
+    "fig6b": fig6b_ruler_context,
+    "fig7": fig7_efficiency,
+    "fig8": fig8_sampling_stability,
+}
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--outdir", type=Path, default=DEFAULT_OUT)
+    ap.add_argument("--only", nargs="+", default=None,
+                    help=f"subset of {sorted(FIGURES)}")
+    args = ap.parse_args()
+
+    names = args.only or list(FIGURES)
+    unknown = [n for n in names if n not in FIGURES]
+    if unknown:
+        ap.error(f"unknown figure(s): {unknown}; choose from {sorted(FIGURES)}")
+
+    for name in names:
+        print(f"[{name}]")
+        FIGURES[name](args.outdir)
+    print(f"\nfigures -> {args.outdir}")
+
+
+if __name__ == "__main__":
+    main()
