@@ -188,3 +188,67 @@ cap matters for the venue, it needs a fresh trimming pass. The content does not
 need revisiting.
 
 For contrast, `DRAFT_gpt_v9.md` at 8,952 words is within cap.
+
+## Fact-check pass, 2026-08-07 (post-pause verification)
+
+Every headline number in both drafts was re-derived from the eval artifacts
+and matches. Verified by re-running the analysis scripts and reading the
+source TSVs directly:
+
+| claim | source | status |
+|---|---|---|
+| mean C = −7.085%, per-seed −7.019/−7.098/−6.380/−6.362/−8.565 | `crossover_paired_test.py`, 12 cells | exact |
+| paired p one-sided .03125 / two-sided .0625 | same | exact |
+| bootstrap CI [−7.83, −6.50], LOO-corpus −4.199/−9.662/−7.392 | same | exact |
+| −6.889% → −4.327%, 37.2%, 5/5 negative | `r2_merge.py`, 15 cells | exact |
+| 7.21B = 44,000×20×8,192; 49.15B = 100,000×60×8,192 | arithmetic | exact |
+| 3B full-attn ppl: PG19 66.100, FineWeb 26.860, arXiv 29.192 | `3b_dense/ppl/ppl_30k_dense_*` | exact |
+| position bins 10.148→244.458 / 10.215→98.458 / 10.156→451.265 | `*/position/position_30k_*_fineweb.tsv` | exact |
+| M→D20 FineWeb full-attn 33.801 | `3b_m2d20/ppl/` | exact |
+| throughput spread 0.4988% at 16k/k64 (45,302.588 / 45,486.302 / 45,528.568) | PAPER_CONTEXT §10 | exact |
+| ceilings 1.15× at 8k, 1.55× at 30k | §10, per-arm 1.147–1.153 / 1.553–1.556 | exact |
+| passkey 8k full-attn 0.390 / 0.982 / 0.922; 30k k60 0.004 / 0.172 / 0.144 | `*/passkey/*.tsv` | exact |
+| val loss 2.2856/2.2881/2.3086 → ppl 9.83/9.86/10.06 | exp() | exact |
+| 37.2% = 1 − 4.327/6.889; 63% survives | arithmetic | exact |
+
+All 13 figures are committed under `paper/figures/`, and every `![...]`
+link in both drafts resolves.
+
+### One error found and fixed
+
+`DRAFT_opus_v9.md` described the passkey separation (Mixed 0.982 vs Dense
+0.390) as "under budget-constrained retrieval", in both the body and the
+Figure 6 caption. Those are the **full-attention** numbers (`deploy=dense`,
+density 1.0) at 8k. The values were right; the experimental condition was
+mislabelled. Fixed, and the genuinely budget-constrained numbers (8k/k=31:
+0.746 vs 0.042; 30k/k=60: 0.172 vs 0.004) added — they support the same
+conclusion more directly. `DRAFT_gpt_v9.md` had it right already ("At
+8k/full attention").
+
+### Known artifact gap — the headline result is not reproducible from this repo
+
+The committed TSVs cover the three trees `make_paper_figures.py` reads.
+They do **not** include the campaigns behind the headline statistic:
+
+    SEED365M_8K_20260806
+    SEED365M_16K_20260806
+    SEED365M_EXTRAP_20260807
+
+So `crossover_paired_test.py`, `r2_merge.py` and `fig_ucurve_seeded.py`
+cannot run against a fresh clone. Their outputs were verified live on the
+cluster before the pod was deleted, and match the drafts exactly — but a
+third party cannot currently re-derive mean C, the paired p-values, or the
+37.2% calibration share.
+
+**Fix on resume:** those campaigns live on `/mloscratch` (which outlives the
+pod). Mount it from a new pod and commit the three trees by name, e.g.
+`find eval/results/SEED365M_* -name '*.tsv' -print0 | xargs -0 git add -f`.
+Do not `git add -f` the directories themselves — see the note above about
+the 14GB incident.
+
+### Coverage limit
+
+This pass verified every headline and cross-referenced number, plus all
+figure links. It did not independently re-derive every one of the several
+hundred per-cell values in the appendix tables; those come from the same
+TSVs via the same scripts, and every value spot-checked matched.

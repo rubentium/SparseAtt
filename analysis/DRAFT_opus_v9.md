@@ -642,8 +642,11 @@ versus Mixed 19.421. We do **not** present 30k gains as efficiency results.
 
 ### 5.8 Retrieval: a real separation, two genuine nulls, and a dissociation
 
-**Passkey.** At 3B, Mixed reaches **0.982** exact-match against Dense's **0.390** under
-budget-constrained retrieval. **NIAH multi-key** separates in the same direction. **NIAH
+**Passkey.** At 3B and 8k, Mixed reaches **0.982** exact-match against Dense's **0.390** under
+**full attention** (M→D20 0.922); these are unconstrained-budget numbers. The separation is not
+an artefact of sparse inference — it persists, and widens in relative terms, under budget
+constraint: at 8k/k=31 Mixed scores **0.746** against Dense's **0.042**, and at 30k/k=60
+Mixed **0.172** against Dense's **0.004**. **NIAH multi-key** separates in the same direction. **NIAH
 multi-value** and **variable tracking** are **flat nulls at the 0.000 floor for every arm**,
 which we report as nulls rather than omitting; without the RULER floor controls the near-0.4
 accuracies would be uninterpretable.
@@ -667,8 +670,9 @@ the task floor.*
 
 ![Passkey](../paper/figures/fig9_passkey.png)
 
-*Figure 6. Budget-constrained passkey exact-match by arm at 3B: Mixed 0.982 versus Dense 0.390,
-in span.*
+*Figure 6. Passkey exact-match by arm at 3B, in span (8k) and beyond. Under full attention at 8k,
+Mixed 0.982 versus Dense 0.390; the gap persists under budget constraint (k=31: 0.746 versus
+0.042).*
 
 ### 5.9 Cost: throughput is a null, and Mixed trained for less
 
