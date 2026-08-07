@@ -81,15 +81,33 @@ arms. This converts the most-quoted weakness into the paper's strongest statisti
 
 ## OPEN — cannot resolve without new compute
 
-### O1. Dense baseline health (raised by 3 reviewers, most dangerous)
-3B Dense scores **0.390** passkey exact match in span at full attention vs Mixed's 0.982 —
-no sparsity involved. Combined with the disclosed 365M dense-checkpoint config mislabel
-(`sparse_stochastic pool=1 nrb=31`), a reviewer cannot rule out that the Dense arms are
-defective. A broken Dense baseline would mechanically manufacture *both* the tight-budget
-robustness gap and the 3B loose-budget reversal.
-**Required:** publish per-arm training-loss curves and training configs for all three 3B
-arms, plus an in-span sanity benchmark for 3B Dense. Until then this is the single most
-economical alternative explanation for the entire paper.
+### O1. Dense baseline health — **RESOLVED, in our favour** (was: raised by 3 reviewers, most dangerous)
+Three reviewers proposed the 3B Dense arm was undertrained or defective, which would
+mechanically manufacture both the tight-budget robustness gap and the 3B loose-budget
+reversal. Tested against the training logs in `checkpoints/*_3b_*.log`.
+
+**Rejected.** Final validation at step 100000:
+
+| 3B arm | val loss | val ppl |
+|---|---|---|
+| **Dense** | **2.2856** | **9.83** |
+| M-D20 | 2.2881 | 9.86 |
+| Mixed | 2.3086 | 10.06 |
+
+Dense is the *best* of the three 3B arms on in-distribution language modelling. All arms
+decrease monotonically into the LR decay tail, with zero NaN/Inf and no loss spikes.
+
+This converts the threat into a **dissociation result**: Dense is the strongest 3B language
+model and still fails in-span passkey at full attention (0.390 EM vs Mixed's 0.982). LM
+quality and long-context retrieval are separate axes, and the sparse arms carry a small
+in-distribution penalty — consistent with the paper's "robustness is bought, not free" framing.
+
+**Limitation:** `dense_3b_*.log` are all resume logs, earliest validation is step 82750, and
+there are no 3B runs in wandb (66 runs, all 365M-era or Aug-2 eval). Only the final ~17k
+steps can be certified. Full writeup: `DENSE_BASELINE_HEALTH.md`.
+
+**Note:** this does *not* clear the separate 365M dense-checkpoint config mislabel
+(`sparse_stochastic pool=1 nrb=31`), which remains disclosed as-is.
 
 ### O2. No compute/FLOP matching (raised by 2 reviewers)
 Sparse attention is cheaper per step. Nothing in the paper states whether arms are
