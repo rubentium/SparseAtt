@@ -1008,7 +1008,10 @@ FRONTIER_30K = {
                 (30, "30", 28.595, 29.730)],
 }
 
-FRONTIER_COLORS = {"arxiv": "#1b6ca8", "fineweb": "#c8553d", "pg19": "#2a9d5c"}
+# COLOUR CONVENTION: blue / red / green are reserved for ARMS (Dense / Mixed /
+# M->D20) everywhere in the paper. Corpora therefore use a disjoint palette
+# (purple / brown / grey), which also stays separable in greyscale print.
+FRONTIER_COLORS = {"arxiv": "#762a83", "fineweb": "#8c510a", "pg19": "#4d4d4d"}
 SHORT_CORPUS = {"arxiv": "arXiv", "fineweb": "FineWeb", "pg19": "PG19"}
 
 # strict Pareto wins (Mixed better quality AND faster than Dense@full) counted
@@ -1078,12 +1081,12 @@ def fig11_cost_quality(out: Path):
     idx = range(len(labels))
     w = 0.4
     ax.bar([i - w / 2 for i in idx], dense_rate, w, label="Dense-trained",
-           color="#8a8f98", edgecolor="black", lw=0.4)
+           color=STYLES["3b_dense"][0], edgecolor="black", lw=0.4)
     ax.bar([i + w / 2 for i in idx], mixed_rate, w, label="Mixed-trained",
-           color="#2a9d5c", edgecolor="black", lw=0.4)
+           color=STYLES["3b_mixed"][0], edgecolor="black", lw=0.4)
     ax.axhline(0, color="black", lw=0.9)
     ax.set_xticks(list(idx))
-    ax.set_xticklabels(labels, fontsize=6.5)
+    ax.set_xticklabels(labels, fontsize=6.5, rotation=45, ha="right")
     ax.set_ylabel("% perplexity paid per 1% throughput gained\n(lower is better; <0 = free)")
     ax.set_title("(c) Exchange rate, in span (8k)\nsparse exposure buys speed 3–6× more cheaply",
                  fontsize=10)
@@ -1091,7 +1094,7 @@ def fig11_cost_quality(out: Path):
     ax.legend(fontsize=7.5)
 
     fig.suptitle(
-        "Cost–quality frontier, 3B. Throughput is arm-independent to within 0.497%, so matched "
+        "Cost–quality frontier, 3B. Throughput is arm-independent to within 0.499%, so matched "
         "budget = matched speed; only training differs. Stars mark strict Pareto dominance over "
         f"Dense@full ({n_pareto} for these two selectors; {TOTAL_PARETO_WINS} across all "
         "selectors, corpora and contexts).",
