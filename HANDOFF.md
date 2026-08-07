@@ -252,3 +252,63 @@ This pass verified every headline and cross-referenced number, plus all
 figure links. It did not independently re-derive every one of the several
 hundred per-cell values in the appendix tables; those come from the same
 TSVs via the same scripts, and every value spot-checked matched.
+
+## R1 positional/RoPE rival — scoped, deliberately not run
+
+Scoped 2026-08-07 and **postponed**: it does not fit a short session, and a
+rushed version would produce exactly the kind of under-verified number this
+project spent two days removing.
+
+### The rival
+
+Deleting contiguous blocks changes the *realised query–key distance
+distribution*, not just which content is visible. Sparse-trained models may
+therefore be better at tight budgets because they saw altered positional
+statistics during training — a RoPE/extrapolation adaptation — rather than
+because they learned better content selection. R1 could account for the
+differential degradation, the inverted-U **and** the position-decay result
+with no representation-quality mechanism at all.
+
+It is the strongest untested rival. Neither completed control touches it:
+
+- The R2 calibration probe rescales logits; it leaves block selection, and
+  therefore realised distances, invariant by construction.
+- The 224 GPU-h dropout control was cancelled precisely because unstructured
+  dropout deletes no contiguous blocks, so it cannot discriminate R1.
+
+### Two-stage design (eval-only, no training)
+
+**Stage 1 — instrumentation (~1h, describes but cannot refute).** Log the
+block indices MoBA's top-k gate selects per (arm, budget, corpus), convert to
+query–key distances, and compare distributions across arms. Hook: the top-k
+gate in `_build_block_mask` in `sparseatt/moba_attention.py`. If Dense and
+Mixed realise *identical* distance profiles at matched budgets, R1 is already
+implausible and stage 2 is unnecessary.
+
+**Stage 2 — the discriminating test (~2–4h, real overrun risk).** Build a
+distance-matched control selector: choose blocks at random *within distance
+strata* so the realised distance profile matches top-k's, while destroying
+content-based selection. Then:
+
+- if the Mixed advantage **survives** distance-matching → R1 refuted, the
+  effect is content selection;
+- if it **vanishes** → R1 explains the result, and the paper's central claim
+  needs restating as positional adaptation.
+
+Either outcome is publishable; that is what makes it worth doing properly.
+
+### Why it costs more than it looks
+
+1. A fresh pod must re-verify the MoBA reproduction **before any number is
+   trusted** — k=64 → 18.896344592992996, k=4 → 20.42647247825297. This is
+   the silent bug that nearly sank the paper.
+2. `flex_attention` must run under `torch.compile` or the BlockMask is
+   silently ignored and every budget returns identical perplexity. Two false
+   starts on the R2 probe came from this.
+3. A new selector must be injected in a way that survives compilation —
+   monkeypatching after `torch.compile` may never retrace. The R2 probe
+   sidestepped this by rescaling parameters; stage 2 cannot, because it must
+   genuinely change selection.
+
+Budget a half-day, not an hour. Run stage 1 first and let its result decide
+whether stage 2 is needed.
