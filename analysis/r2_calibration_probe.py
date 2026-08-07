@@ -50,9 +50,9 @@ REPO = Path("/mloscratch/homes/navasard/sparse/SparseAtt")
 sys.path.insert(0, str(REPO))
 
 from eval.checkpoint import parse_dtype, resolve_device          # noqa: E402
-from eval.moba_eval import load_moba, score_ppl                  # noqa: E402
-from eval.sparse_eval import build_packed_windows                # noqa: E402
-from sparseatt import load_tokenizer                             # noqa: E402
+from eval.moba_eval import score_ppl                            # noqa: E402
+from eval.sparse_eval import _load_weights, build_packed_windows  # noqa: E402
+from sparseatt import Qwen3Config, Qwen3ForCausalLM, load_tokenizer  # noqa: E402
 
 BASE = Path("/mloscratch/homes/navasard/sparse")
 CKPT = BASE / "checkpoints"
@@ -83,31 +83,49 @@ def resolve(dirname: str) -> str | None:
     return str(cands[-1]) if cands else None
 
 
-def apply_temperature(model, tau: float) -> None:
-    """Scale attention logits by 1/tau via flex_attention's score_mod hook.
+def load_moba_eager(ckpt: Path, top_k: int, block_size: int, device, dtype):
+    """Same as eval.moba_eval.load_moba, including torch.compile.
 
-    score_mod receives the logit AFTER the 1/sqrt(d) scale, so this is exactly a
-    softmax temperature. tau > 1 flattens the attention distribution, tau < 1
-    sharpens it. Idempotent per call: we always rebuild from the pristine bound
-    method stashed on first use.
+    Compilation is required for correctness here, not just speed: eager
+    flex_attention was measured to ignore the BlockMask entirely (top_k 64 and 4
+    gave identical perplexity), which would silently void the whole probe.
     """
-    inv = 1.0 / tau
+    config = Qwen3Config.from_json(str(ckpt / "config.json"))
+    config.attention_type = "moba"
+    config.moba_block_size = block_size
+    config.moba_top_k = top_k
+    model = Qwen3ForCausalLM(config).to(device=device, dtype=dtype)
+    _load_weights(model, ckpt)
+    model.eval()
+    return torch.compile(model)
+
+
+def apply_temperature(model, tau: float) -> None:
+    """Scale attention logits by 1/tau by rescaling the query RMSNorm gain.
+
+    Why not a flex_attention score_mod hook: in eager mode flex_attention ignores
+    the BlockMask (verified -- budgets 64 and 4 returned identical perplexity), and
+    under torch.compile a monkeypatched callable may never be retraced. Rescaling a
+    parameter is exact and works in both modes.
+
+    Correctness: logits = (q . k)/sqrt(d), and q is produced by q_norm, whose output
+    is then rotated by RoPE. RoPE is a rotation and therefore linear, so scaling
+    q_norm's gain by 1/tau scales the logits by exactly 1/tau -- a softmax
+    temperature.
+
+    Note this deliberately leaves the MoBA top-k block SELECTION unchanged: the
+    gate scores are scaled by the same positive constant, and top-k is invariant to
+    that. So this isolates the calibration of the attention distribution from the
+    choice of which blocks are attended, which is exactly the rival being tested.
+    """
     for layer in model.model.layers:
         attn = layer.self_attn
-        if not hasattr(attn, "_flex_attention"):
+        if not hasattr(attn, "q_norm"):
             raise TypeError(f"expected MoBA attention, got {type(attn).__name__}")
-        if not hasattr(attn, "_pristine_flex"):
-            attn._pristine_flex = attn._flex_attention
-        orig = attn._pristine_flex
-        if tau == 1.0:
-            attn._flex_attention = orig
-            continue
-
-        def wrapped(q, k, v, *a, _orig=orig, _inv=inv, **kw):
-            kw["score_mod"] = lambda s, b, h, qi, ki: s * _inv
-            return _orig(q, k, v, *a, **kw)
-
-        attn._flex_attention = wrapped
+        if not hasattr(attn, "_pristine_qnorm"):
+            attn._pristine_qnorm = attn.q_norm.weight.detach().clone()
+        with torch.no_grad():
+            attn.q_norm.weight.copy_(attn._pristine_qnorm / tau)
 
 
 def main() -> None:
@@ -145,11 +163,10 @@ def main() -> None:
                 print(f"[warn] no checkpoint for {arm} seed{seed}", flush=True)
                 continue
             for budget in (K_FULL, K_TIGHT):
-                model = load_moba(Path(ck), budget, BLOCK_SIZE, device, dtype)
-                # Only Dense needs recalibration; Mixed is evaluated at tau=1 as
-                # the reference arm. Sweeping Mixed too would confound the test.
-                taus = args.taus if arm == "dense" else [1.0]
-                for tau in taus:
+                model = load_moba_eager(Path(ck), budget, BLOCK_SIZE, device, dtype)
+                # Both arms are swept: the fair question is whether the crossover
+                # survives when EACH arm is granted its best per-budget temperature.
+                for tau in args.taus:
                     apply_temperature(model, tau)
                     for c in args.corpora:
                         nll, ppl, ntok = score_ppl(
@@ -168,42 +185,67 @@ def main() -> None:
         w.writerows(rows)
     print(f"\n[wrote] {out}  ({len(rows)} rows)", flush=True)
 
-    # ---- C(tau): does recalibrating Dense remove the crossover? ----
-    def lm(arm, seed, budget, tau, c):
+    # ---- Does per-budget recalibration remove the crossover? ----
+    def ppl_at(arm, seed, budget, tau, c):
         for r in rows:
             if (r["arm"] == arm and r["seed"] == seed and r["budget"] == budget
                     and r["tau"] == tau and r["corpus"] == c):
-                return math.log(r["ppl"])
+                return r["ppl"]
         return None
 
-    print("\n=== C(tau), mean over seeds and corpora ===")
-    print("tau     mean C %    interpretation")
-    summary = {}
-    for tau in args.taus:
-        vals = []
-        for seed in args.seeds:
-            for c in args.corpora:
-                dt = lm("dense", seed, K_TIGHT, tau, c)
-                df = lm("dense", seed, K_FULL, tau, c)
-                mt = lm("mixed", seed, K_TIGHT, 1.0, c)
-                mf = lm("mixed", seed, K_FULL, 1.0, c)
-                if None in (dt, df, mt, mf):
-                    continue
-                vals.append(100.0 * ((mt - dt) - (mf - df)))
-        if vals:
-            summary[tau] = sum(vals) / len(vals)
-            print(f"{tau:<7} {summary[tau]:+7.3f}     "
-                  f"({len(vals)} cells)")
-    if summary:
-        best = min(summary, key=lambda t: abs(summary[t]))
-        print(f"\nC closest to zero at tau = {best} (C = {summary[best]:+.3f} %)")
-        print(f"C at tau = 1.0 (published path)  : {summary.get(1.0, float('nan')):+.3f} %")
-        print("\nIf |C| at the best tau is close to |C| at tau=1.0, temperature")
-        print("does NOT explain the crossover and the calibration rival is weakened.")
-        print("If it collapses toward zero, the crossover is largely a calibration")
-        print("artifact and the sparsity attribution does not survive.")
-    json.dump({str(k): v for k, v in summary.items()},
-              open(str(out).replace(".tsv", "_summary.json"), "w"), indent=2)
+    def best_tau(arm, seed, budget, c):
+        """Oracle-optimal temperature for this arm/budget/corpus."""
+        cand = [(ppl_at(arm, seed, budget, t, c), t) for t in args.taus]
+        cand = [(p, t) for p, t in cand if p is not None]
+        return min(cand)[1] if cand else None
+
+    base_vals, orac_vals, chosen = [], [], []
+    for seed in args.seeds:
+        for c in args.corpora:
+            b = {}
+            ok = True
+            for arm in ("dense", "mixed"):
+                for budget in (K_FULL, K_TIGHT):
+                    t = best_tau(arm, seed, budget, c)
+                    p1 = ppl_at(arm, seed, budget, 1.0, c)
+                    p2 = ppl_at(arm, seed, budget, t, c) if t else None
+                    if p1 is None or p2 is None:
+                        ok = False
+                        break
+                    b[(arm, budget)] = (math.log(p1), math.log(p2))
+                    if arm == "dense":
+                        chosen.append((seed, c, budget, t))
+            if not ok:
+                continue
+            dt, mt = b[("dense", K_TIGHT)], b[("mixed", K_TIGHT)]
+            df, mf = b[("dense", K_FULL)], b[("mixed", K_FULL)]
+            base_vals.append(100.0 * ((mt[0] - dt[0]) - (mf[0] - df[0])))
+            orac_vals.append(100.0 * ((mt[1] - dt[1]) - (mf[1] - df[1])))
+
+    print("\n=== Does per-budget temperature recalibration explain the crossover? ===")
+    if base_vals:
+        base = sum(base_vals) / len(base_vals)
+        orac = sum(orac_vals) / len(orac_vals)
+        print(f"cells                                  : {len(base_vals)}")
+        print(f"mean C, published path (tau = 1)       : {base:+7.3f} %")
+        print(f"mean C, both arms oracle-recalibrated  : {orac:+7.3f} %")
+        if abs(base) > 1e-9:
+            print(f"fraction of the crossover explained     : "
+                  f"{100.0 * (1 - orac / base):+6.1f} %")
+        print("\nDense's chosen temperature by budget:")
+        for budget in (K_FULL, K_TIGHT):
+            ts = [t for (_, _, bg, t) in chosen if bg == budget and t]
+            if ts:
+                print(f"  k={budget:>3}: mean tau = {sum(ts)/len(ts):.4f}  "
+                      f"(values: {sorted(set(ts))})")
+        print("\nReading this: the oracle temperature is fitted on the same windows")
+        print("it is scored on, so it is an UPPER BOUND on what calibration can")
+        print("explain. If C survives even this generous treatment, the calibration")
+        print("rival is weakened. If C collapses toward zero, a large part of the")
+        print("crossover is deployment-time miscalibration rather than sparsity.")
+        json.dump({"mean_C_tau1": base, "mean_C_oracle": orac,
+                   "cells": len(base_vals)},
+                  open(str(out).replace(".tsv", "_summary.json"), "w"), indent=2)
 
 
 if __name__ == "__main__":
