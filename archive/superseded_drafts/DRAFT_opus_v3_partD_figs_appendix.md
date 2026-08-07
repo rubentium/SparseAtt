@@ -1,0 +1,57 @@
+**Figure 7 — `fig7_efficiency`. Serial throughput, 3B. ⚠ MUST BE REGENERATED BEFORE USE.**
+The routine as currently written reads the **discarded contended** measurement (8k: 19348 / 19467 / 48625 tok/s) and republishes the retracted ~2.4× arm speedup. It must be repointed at the serial re-measurement. The corrected figure should plot tokens/sec versus evaluation context, one line per arm, with the y-axis floored at zero so the arm lines visibly coincide: 8k dense deployment 47794 / 47889 / 47919 (spread 0.26%; maximum arm spread across all cells 0.29%). A second panel should plot the *density* effect, which is real and arm-independent: +15.3% at 8k (47794 → 55093), +29.7% at 16k (42461 → 55072), +55.5% at 30k (34897 → 54274). A third panel should plot peak memory, which **rises** under block-sparse deployment at 30k (15.5 GB dense → 19.8–20.1 GB sparse) because the mask is materialized. Caption must state that an arm-specific speed difference is impossible by construction (identical architecture and kernels; the arms differ only in weights) and that the contended reading is discarded, with the internal tell — the 30k rows of the same contended table, which ran uncontended, showed the arms within 1.6%. **This figure is not the evidence for the throughput null; Table 12 is.**
+
+**Figure 8 — `fig8_sampling_stability`. Sampling-depth stability, 3B, 30k, PG19.**
+Paired points for each of the 15 (arm × deployment) configurations, n=12 windows versus n=24 windows, with the percentage shift annotated. Shifts range −1.6% to +2.4%; the largest is the Dense / dense-deployment cell. **Arm ordering is preserved in all 15 configurations.** Caption must state the practical consequence: any 3B 30k PG19 difference smaller than ~2.4% is inside sampling noise and is not interpreted in this paper.
+
+**Figure 9 (new) — Mechanism ablation: static mask versus per-step resampled mask.**
+Primary panel: relative improvement of Resampled over Fixed (positive = Resampled better) versus deployment budget expressed as a fraction of the full block count, pooled over all seed-clean strata — +0.63% at 1.000, +0.41% at 0.500, +1.02% at 0.484, +1.94% at 0.250, +3.53% at 0.129, +5.12% at 0.125, +6.25% at 0.0667, +7.90% at 0.0625 — with the per-stratum ladders overplotted as thin lines to show that the monotone rise holds in every stratum separately. Secondary panel: the config-verified 1.2B selection-agnosticism gap at keep=4, three grouped bars per corpus, showing the strict ordering resampled (3.79 / 8.53 / 7.86) < fixed (6.02 / 14.92 / 13.02) < dense (8.87 / 26.31 / 26.66) on FineWeb / PG19 / arXiv.
+**Caption constraints, all mandatory:** every arm is n=1; the 62 supporting cells are 62 *evaluation conditions on the same checkpoint pair*, not 62 independent experiments; **no p-value, no error bar, and no word implying statistical testing may appear on or near this figure**; label it a consistent directional finding. The caption must also carry the counter-example: at 1.2B/train-8k under full-attention deployment far out of span, Resampled is catastrophically worse than Fixed (FineWeb 204.402 vs 72.592), and that cell is additionally seed-confounded.
+
+**Figure 10 (new) — Anneal direction and the asymmetry.**
+Recovery fraction $\rho = (\mathrm{PPL}_{\text{Dense}} - \mathrm{PPL}_{\text{arm}})/(\mathrm{PPL}_{\text{Dense}} - \mathrm{PPL}_{\text{Mixed}})$ versus deployment budget at 1.2B/train-8k, four lines: M→D10, M→D20, D→M10, D→M20, with horizontal reference lines at $\rho = 1$ (as robust as Mixed) and $\rho = 0$ (as fragile as Dense). The two M→D lines sit in a tight band at 0.87–0.94 across budgets 4–32; the two D→M lines sit at 0.03–0.61 and never cross them. **Budgets 120 and dense must be excluded from the plot and the exclusion stated in the caption** — there the Dense−Mixed denominator collapses or reverses sign, producing uninterpretable values. Annotate the asymmetry directly on the figure: 20% of the opposite regime at the end costs an M→D model ~5–10% of its robustness but buys a D→M model only ~40–60% of what it lacks. Caption: single scale (1.2B), single seed per D→M arm, train-8k only; directional, no CI.
+
+**Figure 11 (new) — Cross-scale disagreement on anneal damage.**
+Grouped bars of M→D20 relative to its own Mixed sibling (positive = anneal worse) in the fixed test cell train-8k / eval 30720 / **dense deployment**, one group per scale. 365M: arXiv −9.6%, FineWeb −6.4%, PG19 −6.5% (anneal *better*). 1.2B: +16.6%, +70.2%, +51.9%. 3B: +24.7%, +74.0%, +46.2%, plus Gutenberg +6.9% and PubMed +42.3%. The 365M bars must be visually distinguished and annotated **"Dense control not measured at this scale."** Caption: 1.2B and 3B agree closely in sign and magnitude; 365M is a clean disagreement, reported as such and not adjudicated; all cells n=1 or n=2. A companion inset should show that once *any* sparsification is applied the damage largely disappears (1.2B arXiv budget 60: Mixed 18.759 vs M→D20 19.476, +3.8%), which is the regime boundary of §6.3.
+
+**Figure 12 (new) — The train-span control.**
+Two panels at eval length 30720. Left, **train-8k models** (out of span): dense deployment is the worst option and an intermediate budget is optimal — the U. Right, **train-30k models** (in span): dense deployment is the best option and the curve is monotone — no U. Same corpora, same budget axis, same arms where available. Caption must state explicitly that these two panels **must never be pooled**, that the right-hand panel is the control identifying the left-hand collapse as a training-span effect rather than a property of 30k-long text, and that this control does not exist at 3B. The 1.2B/train-30k/PG19 dense-deployment row must be omitted or greyed out with an annotation that it is a flagged anomaly (Dense 65.112 / Fixed 64.454 / Resampled 64.747 versus Mixed 19.832 / M→D20 18.794, inconsistent with the same models' normal arXiv rows) and is used for no claim.
+
+**Figure 13 (new) — The pattern-seed noise floor.**
+Distribution of |relative difference| over the 37 RULER cells in which Fixed-s1 and Fixed-s2 co-occur, drawn as a histogram or ECDF, with three vertical markers: the s1-vs-s2 median (3.10%), the Fixed-s1-vs-Resampled median (3.56%), and the Fixed-s2-vs-Resampled median (4.05%). A fourth marker at the Fixed-vs-Dense median (10.42–13.24%) shows what a claim *above* the floor looks like. Caption: on RULER at 365M, "which fixed mask we happened to draw" moves the metric as much as the entire resampling effect, so **no resampling claim is made on that benchmark**; the random-ladder evidence of Figure 9 reaches +7% to +10% at tight budgets and is a separate matter. Both s1 and s2 are n=1; the 37 cells are pooled over eval length per §4.2, but identically for both arms, which makes this particular contrast better controlled than most in that section.
+
+---
+
+## Appendix B — Reporting conventions
+
+These conventions are applied without exception throughout the paper. They are listed so a reader can check any individual number against them.
+
+**B1. Direction.** Perplexity: lower is better. Exact match, token accuracy, tokens/sec, LongBench: higher is better. All relative differences are signed so that **positive always means the arm named first is better**, and the sign convention is restated in every table where it could be ambiguous.
+
+**B2. The robustness statistic.** Ratio to the arm's *own* dense-deployment value at the same evaluation length and corpus. Absolute perplexities are always given alongside so a reader may compute an alternative statistic. Where the ratio and the absolute ordering disagree, both are reported (see §5.1, budget 0.25).
+
+**B3. Recovery fraction.** $(\mathrm{PPL}_D - \mathrm{PPL}_A)/(\mathrm{PPL}_D - \mathrm{PPL}_M)$, reported only where the denominator is well conditioned. Budgets at which the Dense−Mixed denominator collapses or reverses sign are excluded and the exclusion is stated. Give-back statistics are computed arithmetically from the cited table with the arithmetic shown, and are reported as a range across definitions rather than as a single number (§5.5).
+
+**B4. Seed counts.** Every cell carries its n. n counts **training seeds**, not evaluation items or evaluation conditions. Where a printed n reflects pattern/config seeds rather than training replicates (1.2B/train-8k `Fixed`), this is stated inline and the cells are excluded from primary analysis.
+
+**B5. Statistical language.** Used only where n ≥ 3 genuine training seeds exist — that is, at 365M only. The exact sign-flip p-floor is $2^{-(n-1)}$: 0.0625 at n=5, 0.125 at n=4, 0.25 at n=3, undefined at n=1. **"p < 0.05" appears nowhere in this paper and cannot.** Confidence intervals are reported where per-seed pairing exists; elsewhere we report sign consistency and effect magnitude and call the result directional.
+
+**B6. Conditioning.** Every number drawn from a section whose cell key omits evaluation length or corpus is marked **[pooled]** at the point of use, together with the statement that the value is a mean over an unknown mixture and is comparable across arms only if those arms were run over the same mixture. No headline claim rests on a pooled section.
+
+**B7. Training-context separation.** Train-8k and train-30k rows are never pooled, never plotted in the same panel without an explicit `train_ctx` label, and never summarized by a common statistic. For train-30k models, evaluation at 30720 is in span and carries no information about length extrapolation.
+
+**B8. Sampling depth.** Any 3B 30720 PG19 number states whether it is the n=12 or n=24 window count. The measured n12-vs-n24 shift is −1.6% to +2.4%, and differences below ~2.4% at that cell are not interpreted.
+
+**B9. Retrieval metric.** Exact match only, which has a verified 0.000 floor. Raw RULER token accuracy is reported only as a methodological illustration (Figure 6b) and never as retrieval evidence, because its format floor is approximately 0.41–0.48 and arm differences within that band are differences in format compliance.
+
+**B10. Unsourced values.** Any quantity reported from run logs rather than from a table in the evidence base is marked as such at every point of use. This currently applies to exactly one item: the RULER needle-removed floor values, whose results table is empty (§9.3).
+
+**B11. Speed.** No arm-specific throughput claim is made anywhere. The arms share architecture and kernels and differ only in weights, so such a difference is impossible by construction; the serial measurement confirms this to within 0.29%. Density-dependent throughput and memory effects are reported, and they are arm-independent.
+
+**B12. Retractions are printed, not silently dropped.** The contended 2.4× throughput reading (§9.1), the two fabricated NIAH exact-match triples (§9.2), the direction-blind "7/31" summary statistic (§8.2), and the over-broad "the anneal destroys robustness" framing (§6.3) are each stated, attributed to their source, and corrected in the body of the paper rather than removed from it.
+
+**B13. Disagreements are findings.** Where scales, corpora or protocols disagree, both sides are given with their numbers and no interpretation is selected on the grounds that it favours the thesis. This applies to the 365M anneal reversal (§7.3), the 365M budget-dependent sign reversal (§8.2), the arXiv/PubMed over-sparsification overshoot (§5.6), the regime in which resampling loses (§6.1), and the unresolved topk-column semantics (§8.2, §10.10).
+
+---
+
+*End of draft.*

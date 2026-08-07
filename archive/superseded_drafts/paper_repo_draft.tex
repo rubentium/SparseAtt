@@ -1,0 +1,536 @@
+\documentclass[10pt,twocolumn]{article}
+
+\usepackage[margin=0.72in]{geometry}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{microtype}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage[numbers,sort&compress]{natbib}
+
+\definecolor{draftred}{RGB}{170,25,25}
+\newcommand{\todo}[1]{\textcolor{draftred}{[TODO: #1]}}
+\newcommand{\method}{\textsc{Resampled Sparse Attention}}
+\newcommand{\eg}{e.g.,\ }
+\newcommand{\ie}{i.e.,\ }
+
+\title{\textbf{Train Random, Deploy Anywhere:}\\
+Selection-Robust Sparse Attention for Elastic Language Models}
+\author{Anonymous Authors}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Sparse attention reduces the quadratic cost of long-context language models, but
+most approaches bind a model to a particular sparse pattern, router, or attention
+budget. We investigate a simpler alternative: train decoder-only language models
+with a randomly resampled causal block-sparse mask at every optimization step.
+This objective exposes the model to an ensemble of connectivity patterns without
+learning a router. We hypothesize that it produces \emph{selection-robust}
+representations that can be deployed with different masks, selectors, and
+attention budgets.
+
+Experiments with 1.2B-parameter models at 8k and 30k context support this
+hypothesis. Dense-trained models achieve the best perplexity near full attention
+but deteriorate sharply under random sparse deployment. Resampled-mask models
+degrade substantially more gracefully and retain long-range retrieval at
+aggressive sparsity. On PG19 at 30k context and approximately 7.5\% realized
+causal block density, resampled training obtains 22.84 perplexity, compared with
+32.98 for dense training and 24.66 for fixed-mask training. At an approximately
+50\% 8k block budget, resampled training reaches 0.630 mean passkey exact match,
+versus 0.060 for dense training and 0.224 for a matched MoBA model.
+Mixed-budget training improves perplexity across a broad deployment range, while
+fixed-rate resampling remains stronger on retrieval. In a matched 365M benchmark,
+random-mask training is 15\% faster per step than content-routed MoBA.
+
+The results do not show that random attention universally outperforms learned
+routing: MoBA remains stronger at moderate density in several perplexity
+comparisons. Instead, they identify selection robustness and deployment
+elasticity as distinct properties induced by stochastic sparse training.
+\end{abstract}
+
+\section{Introduction}
+\label{sec:introduction}
+
+Long-context language modeling is constrained by the cost of self-attention.
+For a sequence of length $T$, dense attention constructs $O(T^2)$ token
+interactions, motivating structured sparse patterns
+\citep{child2019sparse,beltagy2020longformer,zaheer2020bigbird}, approximate
+attention \citep{kitaev2020reformer}, learned routing
+\citep{roy2021routing,lu2025moba}, and inference-time key--value selection
+\citep{xiao2024streamingllm,zhang2023h2o,tang2024quest,jiang2024minference}.
+These methods differ in where selection occurs, but they commonly assume that a
+model will be trained or deployed with a particular selector and budget.
+
+That assumption is restrictive in practice. The feasible attention budget can
+change across hardware, context length, latency targets, and serving load. A
+single checkpoint may need to run densely for quality-sensitive requests,
+sparsely for long contexts, or under a content-aware selector that was unavailable
+during pretraining. Retraining a separate model for every regime is expensive,
+while sparsifying a dense-trained model at inference can cause severe quality
+loss.
+
+We ask whether sparse training can produce a model that is not tied to one
+selection rule. Our approach is deliberately minimal: partition the causal
+attention matrix into blocks, sample random non-local block connections, and
+resample the mask throughout training. There is no learned router and no
+content-dependent top-$k$ computation on the training path. The training
+objective averages next-token prediction loss over an ensemble of sparse
+connectivity graphs.
+
+This setup motivates the following hypothesis:
+\begin{quote}
+\emph{Training over a distribution of sparse masks reduces sensitivity to the
+identity of the selected blocks, yielding a model that is robust across deployment
+selectors and attention budgets.}
+\end{quote}
+We refer to this property as \emph{selection robustness}. Its operational
+consequence is \emph{deploy-sparsity elasticity}: one checkpoint can trace a
+favorable quality curve over multiple deployment budgets rather than performing
+well only at its native training point.
+
+Our experiments compare dense training, one fixed random mask, fixed-budget
+resampling, mixed-budget resampling, and MoBA content routing. We evaluate
+perplexity, passkey retrieval, RULER, and efficiency at 8k and 30k context.
+The evidence supports four conclusions:
+\begin{enumerate}
+    \item Dense models remain best near full attention, but are brittle when
+    deployed with random sparse masks.
+    \item Resampled-mask training produces much flatter perplexity and retrieval
+    curves as deployment sparsity increases.
+    \item Selection robustness is not equivalent to universally better language
+    modeling: content routing remains superior at moderate density in several
+    matched comparisons.
+    \item Random-mask training removes router computation and is measurably faster
+    than MoBA in a matched training benchmark.
+\end{enumerate}
+
+This draft reports completed results and explicitly marks experiments that are
+still running. The central claim is therefore narrower than ``random attention
+beats learned routing.'' We instead show that the training distribution over
+attention graphs controls how brittle a model is to its eventual deployment
+selector.
+
+\section{Related Work}
+\label{sec:related}
+
+\paragraph{Structured sparse attention.}
+Sparse Transformer introduced factored causal patterns for generative modeling
+\citep{child2019sparse}. Longformer and BigBird combined local windows with global
+or random connections to scale encoder-style models to long sequences
+\citep{beltagy2020longformer,zaheer2020bigbird}. These approaches establish that
+carefully structured sparse graphs can preserve information flow, but their
+connectivity is largely fixed by design. Our focus is not a new deterministic
+pattern; it is the effect of training over a distribution of patterns and then
+changing the selector or budget at deployment.
+
+\paragraph{Approximation and learned routing.}
+Reformer uses locality-sensitive hashing to approximate nearest-neighbor
+attention \citep{kitaev2020reformer}, while Routing Transformer learns clustered
+content routing \citep{roy2021routing}. More recent block-routing methods such as
+MoBA select key blocks using block-level query--key relevance
+\citep{lu2025moba}. Native Sparse Attention similarly combines compressed,
+selected, and local pathways \citep{yuan2025nsa}. Content-aware selection is a
+strong quality baseline because it allocates computation to apparently relevant
+context. Our comparison with MoBA is intentionally complementary: we test whether
+weights trained without a router can later benefit from content routing, and
+whether routed weights tolerate a selector change.
+
+\paragraph{Inference-time context and KV-cache sparsity.}
+StreamingLLM preserves attention sinks and recent tokens
+\citep{xiao2024streamingllm}; H$_2$O retains heavy hitters under a key--value cache
+budget \citep{zhang2023h2o}; Quest performs query-aware page selection
+\citep{tang2024quest}; and MInference constructs dynamic sparse patterns for
+long-context prefilling \citep{jiang2024minference}. These methods avoid sparse
+pretraining, which is attractive when a dense pretrained model is already
+available. However, our results show that dense-trained weights can be brittle to
+aggressive post-hoc sparsification. The relevant question is therefore not only
+which selector is strongest, but also which training objective prepares a model
+to tolerate selection.
+
+A concurrent empirical study, The Sparse Frontier, systematically examines
+training-free sparse-attention trade-offs across models, context lengths, and
+budgets \citep{nawrot2025sparse}. Its finding that no fixed deployment budget is
+uniformly optimal motivates our complementary training-time question: can one set
+of weights remain useful as the selector and budget change?
+
+\paragraph{Efficient exact attention kernels.}
+FlashAttention demonstrates that exact attention can be accelerated by
+IO-aware kernel design \citep{dao2022flashattention,dao2023flashattention2}.
+Our sparse implementation uses block metadata and fused FlexAttention kernels.
+Consequently, all efficiency claims must be made against optimized dense and
+sparse implementations, and quality gains cannot substitute for matched latency,
+memory, and realized-density measurements.
+
+\section{Method}
+\label{sec:method}
+
+\subsection{Causal random block sparsity}
+
+Let a sequence of length $T$ be partitioned into $B=T/S$ blocks of size $S$.
+For layer $\ell$ and query block $q$, the mask always includes the diagonal block
+$q$ so that tokens can attend causally within their local block. It additionally
+samples a set
+\begin{equation}
+    \mathcal{R}_{\ell,m}(q)
+    \subseteq \{0,\ldots,B-1\}\setminus\{q\}
+\end{equation}
+of $K$ non-diagonal key blocks uniformly without replacement. Standard token-level
+causality removes sampled future blocks. The resulting allowed block set is
+\begin{equation}
+    \mathcal{A}_{\ell,m}(q)
+    = \{q\}\cup\{r\in\mathcal{R}_{\ell,m}(q):r<q\}.
+\end{equation}
+Because future candidates are discarded, the realized causal density is lower
+than the nominal ratio $K/B$, particularly for early query blocks. We therefore
+report both nominal budgets and measured realized density.
+
+\subsection{Fixed, resampled, and mixed-budget training}
+
+Each layer stores a pool $\mathcal{P}_{\ell}$ of independently generated block
+masks. The fixed baseline uses $|\mathcal{P}_{\ell}|=1$. In resampled training,
+a mask index $m$ is drawn from the pool on every forward pass. For mixed-budget
+training, each pool entry additionally draws its number of random blocks from a
+set $\mathcal{K}$, so both connectivity and sparsity level vary.
+
+For examples $x$ and masks $M$, the resampled objective is
+\begin{equation}
+    \min_{\theta}\;
+    \mathbb{E}_{x\sim\mathcal{D}}
+    \mathbb{E}_{M\sim\mathcal{P}}
+    \left[\mathcal{L}_{\mathrm{NTP}}(\theta;x,M)\right].
+\end{equation}
+The fixed model optimizes the same loss for one $M$. We hypothesize that averaging
+over $M$ discourages solutions that depend on a small set of specific routes.
+A direct mechanism prediction is lower variance of loss or representations across
+held-out masks; this probe is planned but not yet included.
+
+\subsection{Deployment}
+
+At evaluation time the same weights can be run with:
+\begin{enumerate}
+    \item dense causal attention;
+    \item fixed or resampled random masks at a new budget; or
+    \item a content-aware block selector such as MoBA.
+\end{enumerate}
+No sparse mask parameters are stored in the checkpoint. Deployment masks are
+reconstructed from metadata, and sparse attention is executed with fused block
+kernels. This separation between weights and selector enables direct tests of
+selection robustness.
+
+\subsection{Metrics}
+
+For a model $\theta$, selector $s$, and budget $\rho$, define a quality curve
+$Q_{\theta}(s,\rho)$. We evaluate both absolute quality and degradation from the
+dense endpoint. We also measure a selector sensitivity gap
+\begin{equation}
+    \Delta_{\mathrm{sel}}(\theta,\rho)
+    =
+    \mathrm{PPL}_{\mathrm{random}}(\theta,\rho)
+    -
+    \mathrm{PPL}_{\mathrm{content}}(\theta,\rho).
+\end{equation}
+A selection-robust model should maintain a favorable budget curve and exhibit a
+smaller $\Delta_{\mathrm{sel}}$ than a dense- or router-trained model.
+
+\section{Experimental Setup}
+\label{sec:setup}
+
+\paragraph{Models.}
+Our main experiments use a Qwen3-style decoder with approximately 1.2B
+parameters, 28 layers, hidden size 1536, 12 query heads, and 4 key--value heads.
+The sparse block size is 128 tokens. At 8,192 tokens this gives 64 blocks; at
+30,720 tokens it gives 240 blocks. We use bfloat16 training and fused causal
+attention kernels.
+
+\paragraph{Training arms.}
+The 8k comparison includes dense attention, a fixed 50\% random-block model,
+resampled models centered near 50\% and 65\% sparsity, a mixed-budget resampled
+model, and a matched MoBA model. The native 30k comparison currently includes
+dense, fixed, and resampled models trained for the same 37,465-step schedule.
+Native 30k MoBA training is still in progress.
+
+\paragraph{Evaluation data.}
+We evaluate language modeling on held-out FineWeb, PG19, and arXiv windows.
+Passkey retrieval places a five-digit key at five relative depths and reports
+teacher-forced exact match and token accuracy over 100 examples per depth.
+RULER evaluations include multi-key needle retrieval, multi-value retrieval, and
+variable tracking \citep{hsieh2024ruler}. Multi-value exact match is currently
+floored for every arm and is excluded from positive claims.
+
+\paragraph{Deployment sweep.}
+At 8k, we evaluate dense attention and nominal random-block budgets of
+$31,16,8,$ and $4$ blocks. At 30k, the corresponding budgets are
+$120,60,31,$ and $16$. Figures use nominal attention sparsity to align random and
+top-$k$ selectors, while tables also report measured causal block density.
+
+\paragraph{Baselines.}
+We compare against dense and fixed-mask training, MoBA content routing,
+StreamingLLM, and a teacher-forced implementation of the H$_2$O selection policy.
+Quest/MInference, fully matched H$_2$O/StreamingLLM measurements, and decode-time
+KV-cache experiments are pending. All downstream capability evaluations use dense
+deployment because their short contexts do not meaningfully exercise block
+sparsity.
+
+\section{Results}
+\label{sec:results}
+
+\subsection{Resampling produces flatter perplexity curves}
+
+Figure~\ref{fig:ppl} plots PG19 perplexity against deployment sparsity.
+Dense training is strongest at full attention but degrades rapidly when its
+weights are forced through random sparse masks. Resampled training pays a modest
+dense-end cost and remains substantially more stable.
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=0.88\textwidth]{figs/fig01_ppl_elasticity_pg19.pdf}
+    \caption{PG19 perplexity across nominal deployment sparsity. Dense training is
+    strongest near full attention, while resampled and mixed-mask training
+    degrade more gracefully. The 8k panel includes the matched 50k-step 1.2B
+    MoBA checkpoint; the 30k panel uses models trained natively at 30k and awaits
+    completion of native 30k MoBA training.}
+    \label{fig:ppl}
+\end{figure*}
+
+\begin{table}[t]
+\centering
+\small
+\caption{PG19 perplexity under resampled random-mask deployment. Lower is better.
+The fixed rows measure fixed-trained weights under the indicated evaluation mask.}
+\label{tab:pg19}
+\begin{tabular}{lrrrrr}
+\toprule
+Training arm & Dense & $\sim$50\% & $\sim$25\% & $\sim$13\% & Lowest \\
+\midrule
+\multicolumn{6}{l}{\emph{8k context}}\\
+Dense & \textbf{31.01} & 35.39 & 42.17 & 51.42 & 60.95 \\
+Fixed-50 & 31.88 & 32.54 & 35.46 & 41.12 & 49.08 \\
+Resampled-50 & 31.78 & 32.27 & 34.20 & 37.70 & 42.46 \\
+Resampled-65 & 32.77 & 32.55 & 33.81 & \textbf{36.43} & \textbf{40.28} \\
+Mixed & 31.39 & \textbf{32.06} & \textbf{33.74} & 37.01 & 41.16 \\
+\midrule
+\multicolumn{6}{l}{\emph{30k context}}\\
+Dense & \textbf{16.90} & 19.22 & 22.71 & 27.26 & 32.98 \\
+Fixed & 17.33 & 17.34 & 18.57 & 20.95 & 24.66 \\
+Resampled & 17.27 & \textbf{17.27} & \textbf{18.32} & \textbf{20.17} & \textbf{22.84} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+At the most aggressive 30k point, the realized causal density is approximately
+7.5\%. Resampled training improves PG19 perplexity from 32.98 to 22.84 relative to
+dense training. Fixed-mask training also improves robustness, but remains behind
+resampling at every sparse 30k deployment point.
+
+\subsection{Retrieval reveals a PPL--capability dissociation}
+
+Passkey retrieval produces a stronger separation than perplexity
+(Figure~\ref{fig:passkey}). At 8k and approximately 50\% nominal budget,
+resampled-50 reaches 0.630 mean exact match, compared with 0.060 for dense
+training and 0.224 for matched MoBA. At 30k, the corresponding values are 0.640
+for resampled and 0.366 for dense.
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=0.88\textwidth]{figs/fig02_passkey_elasticity.pdf}
+    \caption{Passkey exact match across deployment sparsity. Sparse-trained
+    models learn substantially stronger long-range retrieval than the 8k dense
+    model. The fixed-trained checkpoint is evaluated with resampled deployment
+    masks, rather than its training-time fixed routing pattern.}
+    \label{fig:passkey}
+\end{figure*}
+
+\begin{table}[t]
+\centering
+\small
+\caption{Mean passkey exact match over five needle depths. Higher is better.
+The fixed-trained rows use resampled deployment masks.}
+\label{tab:passkey}
+\begin{tabular}{lrrrrr}
+\toprule
+Training arm & Dense & $\sim$50\% & $\sim$25\% & $\sim$13\% & Lowest \\
+\midrule
+8k dense & .028 & .060 & .000 & .016 & .030 \\
+8k fixed$\rightarrow$resampled & .850 & \textbf{.680} & .324 & .072 & .000 \\
+8k resampled-50 & \textbf{.952} & .630 & \textbf{.414} & \textbf{.242} & \textbf{.144} \\
+8k resampled-65 & .712 & .466 & .212 & .048 & .036 \\
+8k mixed & .594 & .416 & .174 & .154 & .000 \\
+8k MoBA & .368 & .224 & .042 & .000 & .000 \\
+\midrule
+30k dense & \textbf{.980} & .366 & .058 & .004 & .000 \\
+30k fixed$\rightarrow$resampled & .556 & .362 & .174 & .052 & .020 \\
+30k resampled & .876 & \textbf{.640} & \textbf{.314} & \textbf{.092} & \textbf{.024} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The dense 8k model has competitive language-modeling perplexity but nearly
+floored retrieval, whereas sparse-trained models retrieve successfully even when
+run densely. This dissociation suggests that random sparse training changes more
+than the model's tolerance to missing edges: it encourages the use of long-range
+paths that dense next-token perplexity alone does not measure.
+
+\subsection{Mixed-budget training trades retrieval for broad PPL robustness}
+
+Mixed-budget training is the direct ``one checkpoint, many budgets'' condition.
+Its PG19 perplexity is 31.39, 32.06, 33.74, 37.01, and 41.16 across the deployment
+grid. It outperforms resampled-50 in perplexity at every tested budget and
+interpolates between resampled-50 and resampled-65 in the high-sparsity tail.
+However, its passkey curve is weaker: 0.594 at dense deployment and 0.416 near
+50\%, compared with 0.952 and 0.630 for resampled-50. Thus budget diversity does
+not uniformly dominate fixed-budget resampling. It currently appears to improve
+average language-modeling elasticity while reducing peak retrieval capability.
+
+\subsection{Selection robustness is distinct from routing quality}
+
+Content-aware routing is advantageous at moderate density. In the completed
+365M length-extrapolation study, native MoBA achieves lower perplexity than
+random-mask models from full attention down to roughly 12.5\% budget. Random-trained
+weights overtake only in the extreme-sparsity tail. We therefore do not claim a
+universal PPL improvement over MoBA.
+
+The asymmetry under selector changes is nevertheless informative. At 1.2B,
+dense-trained weights incur much larger random-versus-top-$k$ PPL gaps than
+resampled weights. In the 365M 30k analysis, replacing MoBA's selector with a
+fixed random mask increases perplexity by 28--79\%, with selection penalties
+roughly three to four times larger than those of random-trained models.
+Conversely, random-trained weights can benefit from content top-$k$ at deployment.
+This is the central evidence that the training objective controls selector
+brittleness.
+
+\subsection{Long-context task evidence}
+
+RULER multi-key retrieval follows the passkey trend. At 8k and approximately
+50\% budget, resampled-50 obtains 0.270 exact match, compared with 0.222 for
+resampled-65, 0.170 for fixed training, and 0.004 for dense training.
+Figure~\ref{fig:ruler} summarizes the current multi-key results.
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=0.88\textwidth]{figs/fig05_ruler_multikey.pdf}
+    \caption{RULER multi-key retrieval under sparse deployment. The task supports
+    the selection-robustness trend, but the broader RULER suite is uneven:
+    multi-value exact match is floored and variable tracking is mixed.}
+    \label{fig:ruler}
+\end{figure*}
+
+This evidence is not yet broad enough to establish universal long-context
+improvement. Multi-value exact match is zero for all arms, and variable tracking
+does not produce a consistent ordering. We treat passkey and multi-key retrieval
+as positive evidence while retaining the failed tasks as an explicit limitation.
+
+\subsection{Training efficiency}
+
+Random-mask training uses a precomputed mask pool and samples one entry per
+forward pass. MoBA additionally computes block summaries, relevance scores, and
+content-dependent top-$k$ routing. In a matched 365M, 8k, single-A100 benchmark,
+resampling requires 315 ms per step versus 370 ms for MoBA, corresponding to
+6.3 versus 5.4 samples/s (Figure~\ref{fig:speed}). This is a modest 15\%
+step-time improvement, not an order-of-magnitude systems result.
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=0.88\textwidth]{figs/fig06_training_speed.pdf}
+    \caption{Training throughput. Left: matched 365M random-mask and MoBA runs
+    parsed from raw logs. Right: historical 1.2B measurements transcribed from
+    the original experiment record; these bars should be replaced by a matched
+    rerun before submission.}
+    \label{fig:speed}
+\end{figure*}
+
+\todo{Insert matched 1.2B/30k latency, peak-memory, and realized-FLOP Pareto
+measurements from the running profiling queue.}
+
+\section{Discussion}
+\label{sec:discussion}
+
+\paragraph{Why might resampling help?}
+The expected-mask objective can be viewed as structured noise injection over the
+model's communication graph. A fixed mask permits co-adaptation to particular
+routes, while resampling makes any individual non-local edge unreliable.
+The model must therefore distribute useful information across representations
+and layers so that multiple sparse paths can support prediction. This explanation
+is consistent with lower selector sensitivity and improved retrieval, but remains
+a hypothesis until mask-variance and resampling-frequency ablations are complete.
+
+\paragraph{What elasticity does and does not guarantee.}
+An elastic checkpoint is useful when deployment constraints are unknown during
+training or vary after release. It does not eliminate the value of a strong
+selector. Content-aware routing can still define a better operating point at a
+given budget. Selection robustness instead makes the weights less dependent on
+which selector is chosen and reduces the cost of serving several budgets from one
+artifact.
+
+\paragraph{Perplexity is insufficient.}
+The 8k dense model's low perplexity and poor retrieval show that average
+next-token prediction can hide long-range capability failures. This motivates
+joint reporting of PPL, retrieval, long-context tasks, and efficiency rather than
+optimizing one metric in isolation.
+
+\section{Limitations}
+\label{sec:limitations}
+
+\begin{enumerate}
+    \item \textbf{Incomplete learned-routing comparison.} The native 30k MoBA run
+    is still training. Current 30k MoBA evidence at 365M and matched 8k evidence
+    constrain the claims, but the final paper requires a completed 1.2B native
+    comparison.
+
+    \item \textbf{Fixed-mask control semantics.} The headline fixed passkey rows
+    use a resampled deployment selector and therefore measure OOD selector
+    robustness, not native fixed-mask quality. Native fixed controls are running
+    and must replace or accompany these rows.
+
+    \item \textbf{Task breadth and floors.} Passkey and RULER multi-key are strong,
+    but RULER multi-value is floored and variable tracking is mixed. LongBench or
+    another non-floored suite is needed.
+
+    \item \textbf{Efficiency scope.} The clean MoBA speed comparison is currently
+    365M on one A100. Historical 1.2B throughput values were manually transcribed.
+    Submission claims require matched 1.2B latency, throughput, memory, and
+    realized-density measurements.
+
+    \item \textbf{Inference setting.} Sparse evaluation is teacher-forced,
+    fixed-length, and KV-cache-free. The H$_2$O implementation applies its
+    selection policy in this setting rather than reproducing decode-time eviction.
+    End-to-end autoregressive serving results remain future work.
+
+    \item \textbf{Statistical uncertainty.} Several headline training arms use one
+    training seed. Evaluation repeats and confidence intervals are running, but
+    additional pretraining seeds would provide stronger evidence.
+
+    \item \textbf{Scale.} The main model is 1.2B parameters. A 4B run is incomplete,
+    and the conclusions may change at larger scales.
+
+    \item \textbf{Mechanism.} Selection robustness is empirically visible, but the
+    proposed regularization mechanism has not yet been isolated through
+    resampling-frequency, pool-size, or mask-variance ablations.
+\end{enumerate}
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+Training with resampled random block-sparse masks produces language-model weights
+that are markedly less brittle to sparse deployment than dense- or fixed-trained
+weights. The effect appears in perplexity, passkey retrieval, and RULER multi-key
+evaluation at 8k and 30k context. It also allows weights trained without a router
+to benefit from content-aware routing at deployment. The strongest interpretation
+is not that random selection replaces learned routing, but that stochastic sparse
+training creates a more flexible substrate for whichever selector and budget are
+available at inference time.
+
+The remaining experiments will determine whether this empirical property is
+sufficient for a complete systems-and-modeling contribution: native 30k MoBA,
+matched inference efficiency, broader long-context tasks, and a mechanism probe.
+Regardless of the final venue, the present results identify selector sensitivity
+as an important and separately measurable dimension of sparse language models.
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\end{document}

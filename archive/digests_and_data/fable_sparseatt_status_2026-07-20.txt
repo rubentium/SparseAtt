@@ -1,0 +1,566 @@
+SPARSEATT PROJECT STATUS FOR EXTERNAL REVIEW
+Date: 2026-07-20
+
+PURPOSE
+
+We are studying whether sparse-attention language models become robust to changes
+in connectivity pattern, attention budget, and context length when they are trained
+over a distribution of random sparse masks. The emerging result is that training
+over both mask patterns and budgets ("Mixed") produces weights that can later be
+deployed with either random masks or a parameter-free content top-k selector.
+
+The paper was initially framed around fixed-budget random-mask resampling. The
+evidence now supports pivoting the main method and thesis toward Mixed
+mask-and-budget resampling.
+
+
+CENTRAL HYPOTHESIS AND CURRENT PIVOT
+
+Old emphasis:
+  Resampling random connectivity masks at a fixed attention budget improves
+  robustness relative to training with one fixed mask.
+
+Current proposed emphasis:
+  Sparse-attention robustness comes primarily from training over a distribution
+  of connectivity patterns and attention budgets, rather than from matching the
+  exact inference-time routing selector during training.
+
+Main proposed method:
+  Mixed training. Every forward pass samples a random connectivity mask whose
+  budget is also sampled uniformly from a discrete set.
+
+Main deployment options:
+  1. Random sparse masks at an arbitrary requested budget.
+  2. Parameter-free content top-k block routing, using the model's existing
+     queries and keys.
+
+Secondary method:
+  Fixed-budget Resampled training. This remains stronger for passkey retrieval
+  and some native-30k suffix-prediction settings, but is less stable under large
+  context-length and budget shifts.
+
+
+ATTENTION METHODS
+
+Dense:
+  Standard causal grouped-query attention.
+
+Fixed:
+  The model is trained using one fixed random block-sparse mask per layer.
+
+Resampled:
+  The model is trained at one fixed sparse budget, but selects a fresh random
+  connectivity mask from a large precomputed pool during training.
+
+Mixed:
+  The model selects both a random mask and its sparse budget during training.
+  At 8k context, sequences contain 64 blocks of 128 tokens. The sampled numbers
+  of random blocks are:
+
+    [63, 47, 31, 21, 11]
+
+  These correspond approximately to nominal sparsities of:
+
+    [1.6%, 26.6%, 51.6%, 67.2%, 82.8%]
+
+  The five levels are sampled uniformly. The mask pool contains 10,000 masks at
+  8k. Each layer has its own deterministic mask pool.
+
+  At 30k context, sequences contain 240 blocks. The fractionally matched budget
+  set is:
+
+    [239, 179, 120, 79, 39]
+
+MoBA/content top-k:
+  This implementation adds no learned router parameters. For every layer it:
+  1. Uses the existing Q, K, V, and output projections.
+  2. Averages Q and K within each 128-token block.
+  3. Computes block scores Q_block K_block^T / sqrt(d).
+  4. Selects the highest-scoring causal blocks.
+  5. Runs sparse token attention over the selected blocks.
+
+  Therefore, the same parameter-free content top-k selector can be applied at
+  inference to Dense-, Fixed-, Resampled-, or Mixed-trained weights. This permits
+  a controlled comparison between MoBA-specific training and merely using
+  content top-k at deployment.
+
+
+MODEL ARCHITECTURES
+
+365M scale:
+  Exact parameters: approximately 358,958,848
+  Hidden size: 768
+  Intermediate size: 3,072
+  Layers: 28
+  Query heads: 6
+  KV heads: 2
+  Head dimension: 128
+  Contexts trained: 8,192 and 30,720
+
+1.2B scale:
+  Hidden size: 1,536
+  Intermediate size: 6,144
+  Layers: 28
+  Query heads: 12
+  KV heads: 4
+  Head dimension: 128
+  Contexts trained: 8,192 and 30,720
+
+3B scale:
+  Exact parameters: 3,004,445,952
+  Hidden size: 2,304
+  Intermediate size: 7,936
+  Layers: 36
+  Query heads: 24
+  KV heads: 8
+  Head dimension: 128
+  Context: 8,192
+  Planned token budget per arm: 60B
+  Tokens per parameter: 19.97
+
+All models are Qwen3-style causal transformers using RMSNorm, SwiGLU MLPs,
+rotary position embeddings, and grouped-query attention. Models are initialized
+from scratch rather than fine-tuned from pretrained weights.
+
+
+TRAINING SETUP
+
+8k training data:
+  Pretokenized FineWeb.
+
+Native-30k training data:
+  Pretokenized long-context dataset at sequence length 30,720.
+
+Common optimizer setup:
+  BF16
+  Adam-style optimizer used by the existing trainer
+  Learning rate: 5e-4
+  Weight decay: 0.01
+  Warmup: 750 optimizer steps
+  Cosine decay
+  Gradient clipping: 1.0
+
+Matched-comparison principle:
+  Within each scale/context comparison, architecture, data, effective global
+  batch, optimizer, schedule, steps, and checkpoint settings are held fixed.
+  Only the attention training condition changes.
+
+
+COMPLETED PRIMARY EVALUATIONS
+
+The expanded primary queue completed 139/139 jobs with zero dispatcher failures.
+It includes:
+  - Native-8k same-selector content top-k PPL.
+  - 8k-trained models evaluated at 16k with content top-k.
+  - 8k-trained models evaluated at 30k with content top-k.
+  - Random-mask deployment at 16k and 30k.
+  - FineWeb, PG19, and arXiv data.
+  - Passkey retrieval repeats over three evaluation seeds.
+  - Fixed-trained to resampled-deployment controls.
+  - Held-out checkpoint PPL curves.
+  - Fixed-suffix native-30k evaluation.
+  - Efficiency measurements.
+  - RULER-style diagnostics and standard-harness checks.
+
+
+RESULT 1: SAME CONTENT TOP-K SELECTOR
+
+This comparison applies exactly the same parameter-free content top-k selector
+to all trained checkpoints, isolating the effect of the training condition.
+
+Mixed versus MoBA-trained weights:
+  Native 8k: Mixed wins 12/15 dataset/budget points.
+  8k -> 16k: Mixed wins 15/15.
+  8k -> 30k: Mixed wins 15/15.
+
+Fixed-budget Resampled versus MoBA:
+  Native 8k: Resampled wins 11/15.
+  8k -> 16k: Resampled wins 15/15.
+  8k -> 30k: Resampled wins only 4/15 and becomes unstable at moderate or
+  dense top-k budgets.
+
+Mean top-k PPL by dataset:
+
+Length  Dataset   Dense   Resampled   Mixed   MoBA
+8k      FineWeb   12.92     12.94     12.93   13.55
+8k      PG19      32.62     32.48     32.25   33.65
+8k      arXiv     16.90     16.89     16.71   17.36
+
+16k     FineWeb   13.46     14.12     13.34   17.20
+16k     PG19      33.11     35.19     32.96   40.09
+16k     arXiv     16.60     17.39     16.50   19.66
+
+30k     FineWeb   21.08     89.80     18.26   34.23
+30k     PG19      45.46    121.24     44.64   67.36
+30k     arXiv     22.97     55.91     22.46   32.13
+
+Representative PG19 top-k values:
+
+Native 8k:
+  At approximately 50% budget:
+    MoBA 29.71
+    Resampled 31.68
+    Mixed 31.35
+
+  At approximately 94% sparsity:
+    MoBA 36.38
+    Resampled 34.32
+    Mixed 34.39
+
+8k -> 16k:
+  At approximately 50% budget:
+    MoBA 43.34
+    Resampled 37.14
+    Mixed 33.13
+
+  At approximately 94% sparsity:
+    MoBA 36.68
+    Resampled 33.42
+    Mixed 33.12
+
+8k -> 30k:
+  At approximately 50% budget:
+    MoBA 93.20
+    Resampled 208.36
+    Mixed 51.56
+
+  At approximately 94% sparsity:
+    MoBA 36.83
+    Resampled 33.07
+    Mixed 36.28
+
+Interpretation:
+  MoBA-specific training is strong near its native 8k, approximately 50% training
+  budget, but appears overspecialized. Using its content top-k selector with Mixed
+  weights is substantially more robust under length and budget shifts.
+
+Important qualification:
+  Dense-trained weights are unexpectedly competitive when given the same top-k
+  selector. Dense wins 6/15 native-8k, 8/15 16k, and 7/15 30k individual points.
+  The claim cannot be that Mixed universally beats Dense. The claim is broad
+  elasticity and stability across deployment conditions.
+
+
+RESULT 2: RANDOM-MASK LENGTH EXTRAPOLATION
+
+At 8k -> 16k random-mask deployment:
+  Mixed wins 11/15 points.
+  Mean PPL:
+    Dense 29.07
+    Fixed 25.50
+    Resampled 24.10
+    Mixed 23.22
+
+At 8k -> 30k random-mask deployment:
+  Mixed wins 10/15 points.
+  Mean PPL:
+    Dense 31.96
+    Fixed 37.48
+    Resampled 57.09
+    Mixed 26.62
+
+Mixed wins every FineWeb random-mask point at 16k and four of five at 30k.
+Fixed-budget Resampled is strong at 16k but breaks down at some 30k budgets.
+
+
+RESULT 3: PASSKEY RETRIEVAL
+
+Mean exact match across depths and three evaluation seeds at 8k:
+
+Model                         ~50%    ~25%    ~12.5%   ~6%
+Fixed-trained -> resampled    0.657   0.375    0.127   0.050
+Resampled                     0.621   0.327    0.127   0.092
+Mixed                         0.427   0.169    0.049   0.048
+
+At native 30k:
+
+Model                         ~50%    ~25%    ~13%    ~7%
+Resampled                     0.600   0.305    0.093   0.015
+Fixed-trained -> resampled    0.351   0.148    0.044   0.015
+
+Interpretation:
+  Mixed is not the strongest retrieval model. Fixed-budget Resampled is the
+  retrieval-specialist method. Fixed training is surprisingly strong at 8k when
+  deployed with resampled masks, but this does not transfer to native 30k.
+
+
+RESULT 4: NATIVE-30K FIXED-SUFFIX MODELING
+
+The native-30k Resampled model is robust when predicting the final 1,024 tokens.
+
+PG19 at 50% budget across 8k/16k/24k/30k contexts:
+  Resampled PPL: approximately 17.73-17.88
+  Dense PPL: approximately 19.65-19.84
+
+PG19 at 25% budget:
+  Resampled PPL: approximately 18.70-18.98
+  Dense PPL: approximately 23.05-23.51
+
+This is one of the strongest results for fixed-budget Resampled training.
+
+
+RESULT 5: RULER-STYLE DIAGNOSTICS
+
+Multi-value NIAH exact match was zero for every model and is not a useful exact
+match task in the present setup.
+
+At approximately 50% budget, multi-value NIAH token accuracy:
+  Mixed: 0.726
+  Resampled: 0.711
+  Dense: 0.510
+  MoBA: 0.497
+
+Variable tracking:
+  Mixed dense-deployment exact match: 0.716
+  Mixed at approximately 50% budget: 0.154
+  Resampled dense-deployment exact match: 0.084
+  Resampled at approximately 50%: 0.000
+
+These diagnostics favor Mixed, but the task construction needs careful treatment
+because several model/task combinations have zero exact match.
+
+
+RESULT 6: TRAINING CURVES
+
+Held-out evaluation curves do not show meaningful late-training degradation.
+
+8k FineWeb final PPL:
+  Dense: 11.95
+  Resampled: 12.14
+  Fixed: 12.16
+  Mixed: 12.16
+
+Mixed at step 40k: 12.18
+Mixed at final step 50,462: 12.16
+
+Native-30k PG19 final PPL:
+  Dense: 18.30
+  Fixed: 18.80
+  Resampled: 18.76
+
+Resampled at step 30k: 18.81
+Resampled at final step 37,465: 18.76
+
+This suggests that approximately 75-80% of the full token budget may capture
+most convergence, although matched final budgets remain preferable for the main
+comparisons.
+
+
+RESULT 7: EFFICIENCY
+
+8k inference near 50%:
+  MoBA/content top-k: 62.2k tokens/s
+  Random sparse attention: approximately 50.2k tokens/s
+
+Thus MoBA inference is faster in the current 8k implementation.
+
+30k random sparse inference:
+  Dense: approximately 33.1k tokens/s
+  Approximately 50% budget: approximately 40.0k tokens/s
+  Most aggressive measured budget: approximately 56.2k tokens/s
+
+Training is expected to favor cached random masks over dynamic MoBA routing, but
+the final matched training-throughput analysis is not yet complete.
+
+
+CURRENT OVERALL INTERPRETATION
+
+Supported:
+  1. Mixed training is the strongest broad-elasticity method in the current
+     evidence.
+  2. Mixed weights generalize across mask selector, sparse budget, dataset, and
+     context length.
+  3. Content top-k inference is useful without MoBA-specific training.
+  4. MoBA-specific training appears narrowly optimized around its native length
+     and budget.
+  5. Fixed-budget Resampled remains valuable for retrieval and native-30k sparse
+     suffix modeling.
+  6. Dense is a strong and necessary baseline.
+
+Not supported:
+  1. Mixed does not win every point.
+  2. Mixed is not best for passkey retrieval.
+  3. Sparse training does not universally beat Dense under content top-k.
+  4. Current evidence does not justify claiming a universal replacement for all
+     sparse-attention training methods.
+
+Proposed paper positioning:
+  Mixed as the main method for deployment elasticity.
+  Fixed-budget Resampled as a specialized retrieval/native-context method.
+  MoBA as a useful fast inference selector and native-budget baseline.
+  Dense as a prominent baseline rather than a weak straw man.
+
+
+MAJOR CAVEATS AND OPEN CHECKS
+
+1. The central 1.2B 8k Mixed result currently comes from one training seed.
+2. The severe 8k-trained Resampled instability at 30k moderate/dense top-k
+   budgets is consistent across datasets but still deserves targeted reruns.
+3. Downstream evaluations are pending because the prior A100 evaluation pod was
+   removed.
+4. The 1.2B native-30k Mixed model has not yet trained.
+5. The native-30k 1.2B MoBA model is nearly complete but not yet evaluated.
+6. Some RULER-style tasks are too hard or poorly calibrated for exact match.
+7. The paper figures and prose are intentionally frozen until these checks and
+   active confirmation experiments stabilize.
+
+
+ACTIVE TRAINING EXPERIMENTS
+
+Status at approximately 2026-07-20 11:30 Pacific:
+
+365M 8k Mixed, training seed 42:
+  Step 18,840 / 44,000
+  Approximately 42.8%
+  Estimated remaining time: approximately 23.5 hours
+
+365M 8k Mixed, training seed 43:
+  Step 18,750 / 44,000
+  Approximately 42.6%
+  Estimated remaining time: approximately 24 hours
+
+Purpose of the two 365M seeds:
+  Test whether the Mixed effect survives optimization/data-order variance.
+  The mask pool is held fixed; the seeds test training stochasticity rather than
+  merely generating more masks.
+
+365M native-30k Mixed:
+  Step 4,060 / 11,700
+  Approximately 34.7%
+  Estimated remaining time: approximately 26 hours
+
+Purpose:
+  Establish whether Mixed remains effective when trained natively at 30k rather
+  than only extrapolated from an 8k-trained checkpoint.
+
+1.2B native-30k MoBA:
+  Step 34,500 / 37,465
+  Approximately 92.1%
+  Estimated remaining time: approximately 5.4 hours
+
+Purpose:
+  Complete the matched native-30k Dense/Fixed/Resampled/MoBA comparison.
+
+1.2B native-30k Mixed:
+  Staged and armed to launch automatically on the same four-H100 pod after MoBA
+  completes and its worker processes exit.
+
+Matched settings:
+  Sequence length: 30,720
+  Global batch: 20 sequences
+  Same data, optimizer, LR schedule, steps, checkpointing, and activation
+  settings as the native-30k 1.2B Resampled baseline
+  Mixed budgets: [239, 179, 120, 79, 39]
+  Reuses a completed 28-layer, 1,000-mask Mixed cache
+
+Purpose:
+  This is the most important missing 1.2B experiment after the pivot.
+
+
+3B SCALE-UP PLAN AND ACTIVE RUN
+
+For a potential main-track scaling result, the planned largest-scale comparison
+is:
+  Dense
+  MoBA
+  Mixed
+
+Resampled is omitted at 3B because its behavior is already characterized at
+365M and 1.2B, while Dense is retained because it is unexpectedly competitive.
+
+3B Dense is currently running:
+  Exact parameters: 3,004,445,952
+  Token budget: 59,999,846,400
+  Tokens/parameter: 19.97
+  Context: 8,192
+  Four H100 80GB GPUs
+  Per-device batch: 1
+  Gradient accumulation: 15
+  Global batch: 60
+  Tokens per optimizer step: 491,520
+  Total steps: 122,070
+  Activation checkpointing: OFF
+  Current step: approximately 5,540
+  Current speed: approximately 6.6 seconds/optimizer step
+  Aggregate throughput: approximately 74.5k tokens/s
+  Estimated total wall time: approximately 9.3 days
+  Estimated remaining time: approximately 8.9 days
+  Memory: approximately 79.2GB per H100 after resume, close to the 80GB limit
+  Checkpoint interval: every 250 steps
+  GPU telemetry: train_logs/dense8k3b_60b.gpu.csv
+
+The current H100 pod is expected to expire. The run is resumable from shared
+checkpoints and has a reusable four-GPU watchdog launcher.
+
+The 3B MoBA and Mixed configurations have not yet been launched. Every 3B arm
+should receive the same 60B-token budget.
+
+
+PENDING NON-TRAINING WORK
+
+1. Run the 42-job downstream suite:
+   MMLU, HellaSwag, ARC Easy/Challenge, PIQA, LAMBADA, and WikiText over the
+   relevant 1.2B arms.
+
+2. Targeted sanity reruns of surprising 30k top-k points, especially the
+   fixed-budget Resampled failures.
+
+3. Evaluate native-30k 1.2B MoBA when training completes.
+
+4. Evaluate native-30k 1.2B Mixed when training completes.
+
+5. Aggregate 365M Mixed multiseed results.
+
+6. Compare native-30k 365M Mixed against matched Dense, Fixed, Resampled, and
+   MoBA conditions.
+
+7. Resume paper writing and regenerate figures only after the above stabilize.
+
+
+VENUE ASSESSMENT
+
+Conservative current target:
+  TMLR or a strong workshop.
+
+Main-track COLM/ICLR becomes plausible if:
+  1. The 365M multiseed experiments confirm Mixed.
+  2. Native-30k Mixed confirms the pivot at both 365M and 1.2B.
+  3. Downstream evaluations are credible.
+  4. The suspicious 30k points survive sanity checks.
+  5. The 3B Dense/MoBA/Mixed comparison confirms scaling.
+
+The method is simple, which raises the novelty bar. The paper therefore needs a
+clear conceptual statement, broad controlled evidence, reproducibility, and
+honest treatment of cases where Dense, MoBA, or fixed-budget Resampled wins.
+
+
+QUESTIONS FOR FABLE
+
+1. Is the pivot from fixed-budget Resampled to Mixed training scientifically
+   justified by these results?
+
+2. What is the strongest defensible central claim that does not overstate the
+   evidence?
+
+3. Is "training over a distribution of connectivity patterns and budgets enables
+   selector-agnostic sparse-attention deployment" sufficiently novel?
+
+4. How should the paper treat Dense's strong performance under top-k inference?
+   Does it weaken the thesis, or clarify that the contribution is elasticity
+   rather than universally superior PPL?
+
+5. Should fixed-budget Resampled be positioned as a secondary retrieval-specialist
+   method, an ablation, or a separate contribution?
+
+6. Are the 365M and 1.2B scales sufficient for TMLR? Would the planned 3B
+   Dense/MoBA/Mixed comparison materially change main-track viability?
+
+7. Which additional evaluation has the highest expected scientific value:
+   downstream tasks, more training seeds, native-30k Mixed, 30k sanity reruns,
+   or a 3B scaling comparison?
+
+8. What failure modes or confounds should be ruled out before writing the final
+   paper?
+
+9. Which venue appears realistic after the current active experiments complete?
+
