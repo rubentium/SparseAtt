@@ -89,6 +89,7 @@ class TrainConfig:
     num_key_value_heads: Optional[int] = None
     num_hidden_layers: Optional[int] = None
     head_dim: Optional[int] = None
+    attention_dropout: Optional[float] = None
 
     # Attention mode
     attention_type: str = "dense"
@@ -120,6 +121,7 @@ class TrainConfig:
             config.num_key_value_heads = data["model"].get("num_key_value_heads", config.num_key_value_heads)
             config.num_hidden_layers = data["model"].get("num_hidden_layers", config.num_hidden_layers)
             config.head_dim = data["model"].get("head_dim", config.head_dim)
+            config.attention_dropout = data["model"].get("attention_dropout", config.attention_dropout)
         
         if "data" in data:
             config.train_path = data["data"].get("train_path", config.train_path)
@@ -942,6 +944,7 @@ def train(config: TrainConfig):
     arch_override_keys = [
         "hidden_size", "intermediate_size", "num_attention_heads",
         "num_key_value_heads", "num_hidden_layers", "head_dim",
+        "attention_dropout",
     ]
     for key in arch_override_keys:
         val = getattr(config, key, None)
