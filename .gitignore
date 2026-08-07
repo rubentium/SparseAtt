@@ -70,3 +70,14 @@ eval/results/
 
 # Invalidated / superseded eval outputs
 eval/invalid_results/
+
+# Model weights: never commit. A git add -f on a results tree will
+# otherwise sweep in multi-GB checkpoints (hf_exports/checkpoint-N/).
+# These patterns are NOT overridden by -f on a parent directory only if
+# the file is named explicitly, so also: add data files by name, never by dir.
+*.bin
+*.safetensors
+*.pt
+*.pth
+checkpoint-*/
+hf_exports/
