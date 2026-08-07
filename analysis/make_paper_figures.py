@@ -573,8 +573,8 @@ def fig6_ruler_floor(out: Path):
     axes[0][0].legend(frameon=False, fontsize=8.5)
     fig.suptitle(
         f"RULER at {ctx} against a needle-removed floor control: exact match has a "
-        "verified zero floor, but ~0.42-0.48 of\ntoken accuracy is format prediction "
-        "alone, and variable tracking sits entirely at its floor",
+        "verified zero floor, but 0.368-0.491 of\ntoken accuracy is format prediction "
+        "alone, and variable tracking is only modestly above its floor",
         fontsize=11,
     )
     fig.subplots_adjust(top=0.88)
@@ -868,7 +868,8 @@ def fig9_passkey(out: Path):
         "Passkey retrieval is the real retrieval result "
         f"(Mixed \u2265 Dense in {strict + ties} of {total} cells: "
         f"{strict} strict, {ties} tie). "
-        "All niah_*/vt exact match is a uniform 0.000 null.",
+        "Exact match is at the 0.000 floor only for niah_multivalue; "
+        "other niah_* subtasks reach up to 0.36.",
         fontsize=11.5,
     )
     fig.tight_layout()
@@ -989,6 +990,11 @@ FRONTIER_30K = {
                 (30, "30", 14.751, 14.055)],
     "fineweb": [(240, "dense", 26.860, 19.421), (60, "60", 13.064, 12.593),
                 (30, "30", 10.961, 11.418)],
+    # CORRECTED 2026-08-06: PG19 was silently absent here while FRONTIER_COLORS
+    # already defined a pg19 colour. Values from PAPER_CONTEXT.txt SECTION 1,
+    # "-- context 30k --", selector quest. See CORRECTIONS_20260806.md item C1.
+    "pg19":    [(240, "dense", 66.103, 43.565), (60, "60", 36.028, 32.403),
+                (30, "30", 28.595, 29.730)],
 }
 
 FRONTIER_COLORS = {"arxiv": "#1b6ca8", "fineweb": "#c8553d", "pg19": "#2a9d5c"}
@@ -996,7 +1002,9 @@ SHORT_CORPUS = {"arxiv": "arXiv", "fineweb": "FineWeb", "pg19": "PG19"}
 
 # strict Pareto wins (Mixed better quality AND faster than Dense@full) counted
 # across every selector, corpus and context in SECTION 1; see COST_QUALITY_FRONTIER.md
-TOTAL_PARETO_WINS = 34
+# CORRECTED 2026-08-06: the previous value 34 was computed over a 20-cell
+# 30k stratum that dropped all ten PG19 cells. Recounted over all 30.
+TOTAL_PARETO_WINS = 44
 
 
 def _frontier_panel(ax, data, eval_len, title, annotate_pareto):
