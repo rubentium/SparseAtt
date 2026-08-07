@@ -1,0 +1,16 @@
+label	checkpoint	selector	deploy_topk	budget_fraction	task	depth	exact_match	token_acc	n
+365m_dense_s42	/mloscratch/homes/navasard/sparse/checkpoints/l8k365m_dense/run_20260707_034553/checkpoint-44000	sink_local	30	0.125	passkey	0.1	0.0	0.3500000089406967	20
+365m_dense_s42	/mloscratch/homes/navasard/sparse/checkpoints/l8k365m_dense/run_20260707_034553/checkpoint-44000	sink_local	30	0.125	passkey	0.3	0.0	0.3300000086426735	20
+365m_dense_s42	/mloscratch/homes/navasard/sparse/checkpoints/l8k365m_dense/run_20260707_034553/checkpoint-44000	sink_local	30	0.125	passkey	0.5	0.0	0.3350000098347664	20
+365m_dense_s42	/mloscratch/homes/navasard/sparse/checkpoints/l8k365m_dense/run_20260707_034553/checkpoint-44000	sink_local	30	0.125	passkey	0.7	0.0	0.34500000849366186	20
+365m_dense_s42	/mloscratch/homes/navasard/sparse/checkpoints/l8k365m_dense/run_20260707_034553/checkpoint-44000	sink_local	30	0.125	passkey	0.9	0.55	0.9200000077486038	20
+365m_dense_s42	/mloscratch/homes/navasard/sparse/checkpoints/l8k365m_dense/run_20260707_034553/checkpoint-44000	sink_local	60	0.25	passkey	0.1	0.0	0.3550000086426735	20
+365m_dense_s42	/mloscratch/homes/navasard/sparse/checkpoints/l8k365m_dense/run_20260707_034553/checkpoint-44000	sink_local	60	0.25	passkey	0.3	0.0	0.3300000086426735	20
+365m_dense_s42	/mloscratch/homes/navasard/sparse/checkpoints/l8k365m_dense/run_20260707_034553/checkpoint-44000	sink_local	60	0.25	passkey	0.5	0.0	0.34500000923871993	20
+365m_dense_s42	/mloscratch/homes/navasard/sparse/checkpoints/l8k365m_dense/run_20260707_034553/checkpoint-44000	sink_local	60	0.25	passkey	0.7	0.0	0.3400000087916851	20
+365m_dense_s42	/mloscratch/homes/navasard/sparse/checkpoints/l8k365m_dense/run_20260707_034553/checkpoint-44000	sink_local	60	0.25	passkey	0.9	0.45	0.9150000125169754	20
+365m_dense_s42	/mloscratch/homes/navasard/sparse/checkpoints/l8k365m_dense/run_20260707_034553/checkpoint-44000	sink_local	120	0.5	passkey	0.1	0.0	0.28000000715255735	20
+365m_dense_s42	/mloscratch/homes/navasard/sparse/checkpoints/l8k365m_dense/run_20260707_034553/checkpoint-44000	sink_local	120	0.5	passkey	0.3	0.0	0.2750000074505806	20
+365m_dense_s42	/mloscratch/homes/navasard/sparse/checkpoints/l8k365m_dense/run_20260707_034553/checkpoint-44000	sink_local	120	0.5	passkey	0.5	0.0	0.2950000077486038	20
+365m_dense_s42	/mloscratch/homes/navasard/sparse/checkpoints/l8k365m_dense/run_20260707_034553/checkpoint-44000	sink_local	120	0.5	passkey	0.7	0.0	0.31000000834465025	20
+365m_dense_s42	/mloscratch/homes/navasard/sparse/checkpoints/l8k365m_dense/run_20260707_034553/checkpoint-44000	sink_local	120	0.5	passkey	0.9	0.0	0.5850000083446503	20

@@ -1,0 +1,4 @@
+label	checkpoint	selector	deploy_topk	budget_fraction	avg_nll	perplexity	tokens	windows
+3b_mixed	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_60b/run_20260722_084223/checkpoint-100000	sink_local	64	1.0	2.3386013647073334	10.366727147948735	393168	48
+3b_mixed	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_60b/run_20260722_084223/checkpoint-100000	sink_local	16	0.25	2.339814372519281	10.379309698786939	393168	48
+3b_mixed	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_60b/run_20260722_084223/checkpoint-100000	sink_local	8	0.125	2.351011523163052	10.496181487499046	393168	48

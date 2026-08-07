@@ -1,0 +1,2 @@
+label	checkpoint	selector	deploy_topk	budget_fraction	avg_nll	perplexity	tokens	windows
+365m_mixed_s46	/mloscratch/homes/navasard/sparse/checkpoints/l8k365m_mixed_seed46/run_20260722_223953/checkpoint-44000	dense	240	1.0	4.215876577142557	67.75353104469467	368628	12

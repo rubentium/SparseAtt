@@ -1,0 +1,2 @@
+label	checkpoint	task	examples	score	length_scores
+3b_m2d20	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_to_dense_20pct/run_20260805_041834/checkpoint-100000	qasper	200	5.989590773555318	"{""0-4k"": 6.0656662188893895, ""16k+"": 0.0, ""4-8k"": 6.364179816797441, ""8-16k"": 3.6524124366970914}"

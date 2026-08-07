@@ -1,0 +1,5 @@
+label	checkpoint	selector	deploy_topk	budget_fraction	avg_nll	perplexity	tokens	windows
+365m_mixed_s45	/mloscratch/homes/navasard/sparse/checkpoints/l8k365m_mixed_seed45/run_20260722_223953/checkpoint-44000	quest	240	1.0	3.655326537032888	38.68014955448981	368628	12
+365m_mixed_s45	/mloscratch/homes/navasard/sparse/checkpoints/l8k365m_mixed_seed45/run_20260722_223953/checkpoint-44000	quest	120	0.5	3.515656594139281	33.63800719295021	368628	12
+365m_mixed_s45	/mloscratch/homes/navasard/sparse/checkpoints/l8k365m_mixed_seed45/run_20260722_223953/checkpoint-44000	quest	60	0.25	3.2914150263742448	26.880873902340195	368628	12
+365m_mixed_s45	/mloscratch/homes/navasard/sparse/checkpoints/l8k365m_mixed_seed45/run_20260722_223953/checkpoint-44000	quest	30	0.125	3.177846870342474	23.995033473822545	368628	12

@@ -1,0 +1,16 @@
+label	checkpoint	selector	deploy_topk	budget_fraction	task	depth	exact_match	token_acc	n
+365m_mixed_s43	/mloscratch/homes/navasard/sparse/checkpoints/l8k365m_mixed_seed43/run_20260719_234149/checkpoint-44000	h2o	30	0.125	passkey	0.1	0.0	0.34000000953674314	20
+365m_mixed_s43	/mloscratch/homes/navasard/sparse/checkpoints/l8k365m_mixed_seed43/run_20260719_234149/checkpoint-44000	h2o	30	0.125	passkey	0.3	0.0	0.3300000086426735	20
+365m_mixed_s43	/mloscratch/homes/navasard/sparse/checkpoints/l8k365m_mixed_seed43/run_20260719_234149/checkpoint-44000	h2o	30	0.125	passkey	0.5	0.0	0.3300000101327896	20
+365m_mixed_s43	/mloscratch/homes/navasard/sparse/checkpoints/l8k365m_mixed_seed43/run_20260719_234149/checkpoint-44000	h2o	30	0.125	passkey	0.7	0.0	0.34500000849366186	20
+365m_mixed_s43	/mloscratch/homes/navasard/sparse/checkpoints/l8k365m_mixed_seed43/run_20260719_234149/checkpoint-44000	h2o	30	0.125	passkey	0.9	0.0	0.31000001057982446	20
+365m_mixed_s43	/mloscratch/homes/navasard/sparse/checkpoints/l8k365m_mixed_seed43/run_20260719_234149/checkpoint-44000	h2o	60	0.25	passkey	0.1	0.0	0.3600000098347664	20
+365m_mixed_s43	/mloscratch/homes/navasard/sparse/checkpoints/l8k365m_mixed_seed43/run_20260719_234149/checkpoint-44000	h2o	60	0.25	passkey	0.3	0.0	0.32500000968575476	20
+365m_mixed_s43	/mloscratch/homes/navasard/sparse/checkpoints/l8k365m_mixed_seed43/run_20260719_234149/checkpoint-44000	h2o	60	0.25	passkey	0.5	0.0	0.3400000087916851	20
+365m_mixed_s43	/mloscratch/homes/navasard/sparse/checkpoints/l8k365m_mixed_seed43/run_20260719_234149/checkpoint-44000	h2o	60	0.25	passkey	0.7	0.0	0.3150000095367432	20
+365m_mixed_s43	/mloscratch/homes/navasard/sparse/checkpoints/l8k365m_mixed_seed43/run_20260719_234149/checkpoint-44000	h2o	60	0.25	passkey	0.9	0.9	0.9900000035762787	20
+365m_mixed_s43	/mloscratch/homes/navasard/sparse/checkpoints/l8k365m_mixed_seed43/run_20260719_234149/checkpoint-44000	h2o	120	0.5	passkey	0.1	0.0	0.345000009983778	20
+365m_mixed_s43	/mloscratch/homes/navasard/sparse/checkpoints/l8k365m_mixed_seed43/run_20260719_234149/checkpoint-44000	h2o	120	0.5	passkey	0.3	0.0	0.3400000087916851	20
+365m_mixed_s43	/mloscratch/homes/navasard/sparse/checkpoints/l8k365m_mixed_seed43/run_20260719_234149/checkpoint-44000	h2o	120	0.5	passkey	0.5	0.0	0.3050000064074993	20
+365m_mixed_s43	/mloscratch/homes/navasard/sparse/checkpoints/l8k365m_mixed_seed43/run_20260719_234149/checkpoint-44000	h2o	120	0.5	passkey	0.7	0.0	0.28500000908970835	20
+365m_mixed_s43	/mloscratch/homes/navasard/sparse/checkpoints/l8k365m_mixed_seed43/run_20260719_234149/checkpoint-44000	h2o	120	0.5	passkey	0.9	0.05	0.7250000029802323	20

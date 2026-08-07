@@ -1,0 +1,6 @@
+checkpoint	deploy_sparsity	deploy_pattern	mask_mode	force_sparse_layers	eval_len	dataset	realized_block_density	avg_nll	perplexity	tokens	windows
+/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_60b/run_20260722_084223/checkpoint-100000	dense	random	resampled	all	8192	/mloscratch/homes/navasard/data/fineweb_heldout_tail	1.0	2.263547578244323	9.617146299859721	393168	48
+/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_60b/run_20260722_084223/checkpoint-100000	31	random	resampled	all	8192	/mloscratch/homes/navasard/data/fineweb_heldout_tail	0.5075940254407052	2.2783652713766167	9.760711246402055	393168	48
+/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_60b/run_20260722_084223/checkpoint-100000	16	random	resampled	all	8192	/mloscratch/homes/navasard/data/fineweb_heldout_tail	0.27694456964476494	2.326253512595224	10.239507396003699	393168	48
+/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_60b/run_20260722_084223/checkpoint-100000	8	random	resampled	all	8192	/mloscratch/homes/navasard/data/fineweb_heldout_tail	0.15378011067708333	2.419071309747837	11.235420243041325	393168	48
+/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_60b/run_20260722_084223/checkpoint-100000	4	random	resampled	all	8192	/mloscratch/homes/navasard/data/fineweb_heldout_tail	0.09226783687232906	2.5459877224975234	12.755821077303775	393168	48

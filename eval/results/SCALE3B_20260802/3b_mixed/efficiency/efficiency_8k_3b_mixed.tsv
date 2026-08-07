@@ -1,0 +1,6 @@
+label	checkpoint	deploy	realized_density	eval_len	batch_size	latency_s	tokens_per_second	peak_memory_bytes
+3b_mixed	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_60b/run_20260722_084223/checkpoint-100000	dense	1.0	8192	1	0.1710620374418795	47889.058978286375	8569616896
+3b_mixed	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_60b/run_20260722_084223/checkpoint-100000	31	0.5075940254407052	8192	1	0.16454493813216686	49785.79160800418	8899328512
+3b_mixed	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_60b/run_20260722_084223/checkpoint-100000	16	0.27694456964476494	8192	1	0.15660961037501692	52308.41185533545	8890481152
+3b_mixed	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_60b/run_20260722_084223/checkpoint-100000	8	0.15378011067708333	8192	1	0.15123753203079104	54166.44856603557	8885762560
+3b_mixed	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_60b/run_20260722_084223/checkpoint-100000	4	0.09226783687232906	8192	1	0.14892206294462085	55008.63900231043	8883403264

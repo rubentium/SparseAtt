@@ -1,0 +1,16 @@
+label	task	deploy	density	depth	exact_match	token_acc	n
+3b_mixed	vt	32	0.523	0.1	0.0	0.444	50
+3b_mixed	vt	32	0.523	0.3	0.0	0.442	50
+3b_mixed	vt	32	0.523	0.5	0.0	0.422	50
+3b_mixed	vt	32	0.523	0.7	0.0	0.456	50
+3b_mixed	vt	32	0.523	0.9	0.0	0.522	50
+3b_mixed	vt	16	0.2769	0.1	0.0	0.44	50
+3b_mixed	vt	16	0.2769	0.3	0.0	0.458	50
+3b_mixed	vt	16	0.2769	0.5	0.0	0.434	50
+3b_mixed	vt	16	0.2769	0.7	0.0	0.45	50
+3b_mixed	vt	16	0.2769	0.9	0.0	0.498	50
+3b_mixed	vt	8	0.1538	0.1	0.0	0.43	50
+3b_mixed	vt	8	0.1538	0.3	0.0	0.438	50
+3b_mixed	vt	8	0.1538	0.5	0.0	0.42	50
+3b_mixed	vt	8	0.1538	0.7	0.0	0.464	50
+3b_mixed	vt	8	0.1538	0.9	0.0	0.508	50

@@ -1,0 +1,16 @@
+label	task	deploy	density	depth	exact_match	token_acc	n
+3b_m2d20	niah_multikey	64	0.5116	0.1	0.24	0.75	50
+3b_m2d20	niah_multikey	64	0.5116	0.3	0.22	0.78	50
+3b_m2d20	niah_multikey	64	0.5116	0.5	0.22	0.754	50
+3b_m2d20	niah_multikey	64	0.5116	0.7	0.3	0.81	50
+3b_m2d20	niah_multikey	64	0.5116	0.9	0.26	0.802	50
+3b_m2d20	niah_multikey	32	0.2635	0.1	0.24	0.676	50
+3b_m2d20	niah_multikey	32	0.2635	0.3	0.12	0.7	50
+3b_m2d20	niah_multikey	32	0.2635	0.5	0.2	0.692	50
+3b_m2d20	niah_multikey	32	0.2635	0.7	0.2	0.748	50
+3b_m2d20	niah_multikey	32	0.2635	0.9	0.08	0.676	50
+3b_m2d20	niah_multikey	16	0.1395	0.1	0.06	0.506	50
+3b_m2d20	niah_multikey	16	0.1395	0.3	0.08	0.604	50
+3b_m2d20	niah_multikey	16	0.1395	0.5	0.1	0.608	50
+3b_m2d20	niah_multikey	16	0.1395	0.7	0.06	0.606	50
+3b_m2d20	niah_multikey	16	0.1395	0.9	0.08	0.584	50

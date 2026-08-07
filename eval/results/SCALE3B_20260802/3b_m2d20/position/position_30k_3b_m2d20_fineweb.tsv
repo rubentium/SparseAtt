@@ -1,0 +1,9 @@
+label	checkpoint	selector	deploy_topk	budget_fraction	bin	position_start	position_end	avg_nll	perplexity	tokens
+3b_m2d20	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_to_dense_20pct/run_20260805_041834/checkpoint-100000	dense	240	1.0	0	1	3840	2.318089387814204	10.156251099761395	46080
+3b_m2d20	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_to_dense_20pct/run_20260805_041834/checkpoint-100000	dense	240	1.0	1	3841	7680	2.257386637065146	9.558077772894352	46080
+3b_m2d20	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_to_dense_20pct/run_20260805_041834/checkpoint-100000	dense	240	1.0	2	7681	11520	2.3224897073374855	10.201040320930781	46080
+3b_m2d20	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_to_dense_20pct/run_20260805_041834/checkpoint-100000	dense	240	1.0	3	11521	15360	2.514555532402462	12.361113443558214	46080
+3b_m2d20	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_to_dense_20pct/run_20260805_041834/checkpoint-100000	dense	240	1.0	4	15361	19199	3.0666202108945098	21.46921848483607	46068
+3b_m2d20	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_to_dense_20pct/run_20260805_041834/checkpoint-100000	dense	240	1.0	5	19200	23039	4.127855761845907	62.04474149744945	46080
+3b_m2d20	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_to_dense_20pct/run_20260805_041834/checkpoint-100000	dense	240	1.0	6	23040	26879	5.444843369060092	231.56100725329193	46080
+3b_m2d20	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_mixed_to_dense_20pct/run_20260805_041834/checkpoint-100000	dense	240	1.0	7	26880	30719	6.112053672472636	451.2645137084271	46080

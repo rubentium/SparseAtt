@@ -1,0 +1,6 @@
+label	checkpoint	selector	deploy_topk	budget_fraction	task	depth	exact_match	token_acc	n
+365m_dense_s43	/mloscratch/homes/navasard/sparse/checkpoints/l8k365m_dense_seed43/run_20260722_221755/checkpoint-44000	dense	240	1.0	niah_multikey	0.1	0.0	0.030000000447034835	20
+365m_dense_s43	/mloscratch/homes/navasard/sparse/checkpoints/l8k365m_dense_seed43/run_20260722_221755/checkpoint-44000	dense	240	1.0	niah_multikey	0.3	0.0	0.06500000096857547	20
+365m_dense_s43	/mloscratch/homes/navasard/sparse/checkpoints/l8k365m_dense_seed43/run_20260722_221755/checkpoint-44000	dense	240	1.0	niah_multikey	0.5	0.0	0.1100000023841858	20
+365m_dense_s43	/mloscratch/homes/navasard/sparse/checkpoints/l8k365m_dense_seed43/run_20260722_221755/checkpoint-44000	dense	240	1.0	niah_multikey	0.7	0.0	0.10500000119209289	20
+365m_dense_s43	/mloscratch/homes/navasard/sparse/checkpoints/l8k365m_dense_seed43/run_20260722_221755/checkpoint-44000	dense	240	1.0	niah_multikey	0.9	0.0	0.06000000089406967	20

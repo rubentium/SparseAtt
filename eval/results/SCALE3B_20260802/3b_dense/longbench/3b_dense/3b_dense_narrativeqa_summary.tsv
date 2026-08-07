@@ -1,0 +1,2 @@
+label	checkpoint	task	examples	score	length_scores
+3b_dense	/mloscratch/homes/navasard/sparse/checkpoints/l8k3b_dense_60b/run_20260720_074219/checkpoint-100000	narrativeqa	200	0.9530346899892159	"{""16k+"": 0.4312435978595517, ""8-16k"": 2.1420340638584503}"

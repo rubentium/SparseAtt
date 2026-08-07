@@ -1,0 +1,16 @@
+label	task	deploy	density	depth	exact_match	token_acc	n
+3b_mixed	niah_multivalue	32	0.523	0.1	0.0	0.4769	50
+3b_mixed	niah_multivalue	32	0.523	0.3	0.0	0.4806	50
+3b_mixed	niah_multivalue	32	0.523	0.5	0.0	0.48	50
+3b_mixed	niah_multivalue	32	0.523	0.7	0.0	0.4794	50
+3b_mixed	niah_multivalue	32	0.523	0.9	0.0	0.4731	50
+3b_mixed	niah_multivalue	16	0.2769	0.1	0.0	0.4794	50
+3b_mixed	niah_multivalue	16	0.2769	0.3	0.0	0.4844	50
+3b_mixed	niah_multivalue	16	0.2769	0.5	0.0	0.4769	50
+3b_mixed	niah_multivalue	16	0.2769	0.7	0.0	0.4831	50
+3b_mixed	niah_multivalue	16	0.2769	0.9	0.0	0.4725	50
+3b_mixed	niah_multivalue	8	0.1538	0.1	0.0	0.4763	50
+3b_mixed	niah_multivalue	8	0.1538	0.3	0.0	0.4806	50
+3b_mixed	niah_multivalue	8	0.1538	0.5	0.0	0.4744	50
+3b_mixed	niah_multivalue	8	0.1538	0.7	0.0	0.4775	50
+3b_mixed	niah_multivalue	8	0.1538	0.9	0.0	0.4713	50
