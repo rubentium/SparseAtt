@@ -14,6 +14,8 @@ from torch.utils.checkpoint import checkpoint
 from .config import Qwen3Config
 from .attention import Qwen3RMSNorm, Qwen3Attention
 from .sparse_attention import Qwen3SparseStochasticAttention
+from .moba_attention import Qwen3MoBAAttention
+from .asentmax_attention import Qwen3ASEntmaxAttention
 
 
 class Qwen3MLP(nn.Module):
@@ -45,6 +47,10 @@ class Qwen3DecoderLayer(nn.Module):
 
         if self.is_sparse:
             self.self_attn = Qwen3SparseStochasticAttention(config, layer_idx, mask_cache_dir=config.sparse_mask_cache_dir)
+        elif config.attention_type == "moba":
+            self.self_attn = Qwen3MoBAAttention(config, layer_idx)
+        elif config.attention_type == "asentmax":
+            self.self_attn = Qwen3ASEntmaxAttention(config, layer_idx)
         else:
             self.self_attn = Qwen3Attention(config, layer_idx)
         self.mlp = Qwen3MLP(config)

@@ -118,6 +118,18 @@ class Qwen3SparseStochasticAttention(Qwen3Attention):
             min(int(config.sparse_num_random_blocks), self.num_blocks - 1),
         )
 
+        # Mixed-sparsity: each pool entry samples its OWN nrb from this set, so masks picked
+        # at random per step also resample the sparsity LEVEL. The _rt_pool buffer is sized to
+        # the largest nrb; entries with a smaller nrb use only the leading columns.
+        raw_mixed = getattr(config, "sparse_mixed_nrb_set", None)
+        if raw_mixed:
+            self.mixed_nrb_set = sorted({
+                max(0, min(int(x), self.num_blocks - 1)) for x in raw_mixed
+            })
+            self.num_random_blocks = max(self.mixed_nrb_set)
+        else:
+            self.mixed_nrb_set = None
+
         # When True, forward() uses standard causal SDPA instead of flex_attention.
         # Flip this flag after loading a sparse checkpoint to continue training in dense mode.
         self.dense_mode: bool = False
@@ -183,16 +195,23 @@ class Qwen3SparseStochasticAttention(Qwen3Attention):
         pool = []
         block_size = self.block_size
         num_blocks = self.num_blocks
-        num_random_blocks = self.num_random_blocks
+        mixed_nrb_set = self.mixed_nrb_set
 
         for i in range(self.mask_pool_size):
-            if num_random_blocks > 0:
+            if mixed_nrb_set:
+                # Per-entry sparsity level: one nrb drawn from the set for this whole mask.
+                nrb_i = int(mixed_nrb_set[torch.randint(len(mixed_nrb_set), (1,)).item()])
+            else:
+                nrb_i = self.num_random_blocks
+
+            if nrb_i > 0:
+                self._rt_pool[i].zero_()
                 for qb in range(num_blocks):
-                    perm = sample_rt_row(num_blocks, num_random_blocks, qb, self._rt_pool.device)
-                    self._rt_pool[i, qb] = perm.to(dtype=self._rt_pool.dtype)
+                    perm = sample_rt_row(num_blocks, nrb_i, qb, self._rt_pool.device)
+                    self._rt_pool[i, qb, :nrb_i] = perm.to(dtype=self._rt_pool.dtype)
 
             bm = self._create_block_mask(
-                _MaskMod(self._rt_pool[i].to(device), block_size, num_random_blocks),
+                _MaskMod(self._rt_pool[i].to(device), block_size, nrb_i),
                 B=None,
                 H=None,
                 Q_LEN=self.seq_len,

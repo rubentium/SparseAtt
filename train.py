@@ -100,6 +100,7 @@ class TrainConfig:
     sparse_layer_indices: Optional[List[int]] = None
     sparse_mask_cache_dir: Optional[str] = None
     sparse_mask_seed: int = 0
+    sparse_mixed_nrb_set: Optional[List[int]] = None
     dense_mode: bool = False
     dense_step_intervals: Optional[List[List[int]]] = None
     
@@ -173,6 +174,10 @@ class TrainConfig:
         )
         config.sparse_mask_seed = attention_cfg.get(
             "sparse_mask_seed", data.get("sparse_mask_seed", config.sparse_mask_seed)
+        )
+        config.sparse_mixed_nrb_set = attention_cfg.get(
+            "sparse_mixed_nrb_set",
+            data.get("sparse_mixed_nrb_set", config.sparse_mixed_nrb_set),
         )
         config.sparse_val_dense_compare = attention_cfg.get(
             "sparse_val_dense_compare",
@@ -936,6 +941,7 @@ def train(config: TrainConfig):
         "sparse_num_random_blocks": int(config.sparse_num_random_blocks),
         "sparse_mask_pool_size": int(config.sparse_mask_pool_size),
         "sparse_mask_seed": int(config.sparse_mask_seed),
+        "sparse_mixed_nrb_set": config.sparse_mixed_nrb_set,
         "sparse_max_seq_length": int(config.max_seq_length),
         "sparse_layer_indices": config.sparse_layer_indices,
         "sparse_mask_cache_dir": config.sparse_mask_cache_dir,

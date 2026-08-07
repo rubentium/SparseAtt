@@ -42,6 +42,19 @@ class Qwen3Config:
     # Seed offset for the frozen (pool_size=1) fixed mask. 0 = legacy (layer-index only).
     # Distinct values yield distinct fixed masks (fixed-mask seeds).
     sparse_mask_seed: int = 0
+    # Mixed-sparsity training: if set to a non-empty list, each mask-pool entry draws its
+    # OWN num_random_blocks uniformly from this set, so the per-step mask (picked at random
+    # from the pool) also resamples the sparsity LEVEL. None/empty = legacy fixed-nrb pool.
+    # This is the "Mixed" training arm of the paper; without it the arm silently degenerates
+    # to a fixed-nrb model.
+    sparse_mixed_nrb_set: Optional[List[int]] = None
+    # --- deployment-time baselines (learned MoBA + ASEntmax) ---
+    # moba_top_k is the per-query block budget used by the top-k deployment ladder.
+    moba_block_size: int = 128
+    moba_top_k: int = 32
+    asentmax_alpha: float = 1.5
+    asentmax_learn_temp: bool = True
+    asentmax_init_temp: float = 1.0
 
     def is_layer_sparse(self, layer_idx: int) -> bool:
         """Return True if this layer should use sparse stochastic attention."""
