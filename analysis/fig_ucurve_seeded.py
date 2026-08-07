@@ -21,6 +21,7 @@ is consistent with every other arm-coloured figure in the paper.
 
 from __future__ import annotations
 
+import csv
 import statistics as st
 from pathlib import Path
 
@@ -43,19 +44,32 @@ NICE = {"arxiv": "arXiv", "fineweb": "FineWeb", "pg19": "PG19"}
 SEEDS = [42, 43, 44, 45, 46]
 KS = [128, 64, 32, 16, 8]
 
-# 8k in-span control, moba_topk, from PAPER_CONTEXT.txt SECTION 1.
-# ladder order k = 64, 31, 16, 8, 4 (64 = full attention at 8k).
-INSPAN = {
-    "arxiv":   {"dense": [12.978, 13.336, 14.268, 16.040, 19.091],
-                "mixed": [13.004, 13.005, 13.264, 13.943, 15.308],
-                "m2d20": [12.905, 12.925, 13.206, 13.952, 15.486]},
-    "fineweb": {"dense": [10.270, 10.287, 10.382, 10.620, 11.111],
-                "mixed": [10.367, 10.351, 10.355, 10.423, 10.631],
-                "m2d20": [10.313, 10.311, 10.338, 10.432, 10.675]},
-    "pg19":    {"dense": [26.049, 26.151, 26.799, 28.285, 30.953],
-                "mixed": [25.672, 25.626, 25.801, 26.420, 27.786],
-                "m2d20": [25.556, 25.565, 25.833, 26.556, 28.062]},
-}
+# 8k in-span control: 365M, n=5, campaign SEED365M_8K_20260806.
+# WITHIN-TIER. Same tier, seeds, checkpoints, block size and evaluated-token
+# count (48*8192 == 24*16384 == 393,168) as the 16k out-of-span ladder above;
+# only the span differs. Supersedes the earlier 3B/n=1 numbers, which were
+# cross-tier and therefore confounded scale with span.
+INSPAN_ROOT = ROOT.parent / "SEED365M_8K_20260806"
+INSPAN_KS = ["64", "31", "16", "8", "4"]  # 64 = full attention at 8k
+
+
+def load_inspan():
+    out = {}
+    for corpus in CORPORA:
+        out[corpus] = {}
+        for arm in ARMS:
+            per_seed = []
+            for seed in SEEDS:
+                f = (INSPAN_ROOT / arm / "ppl" /
+                     f"ppl_8k_topk_365m_{arm}_seed{seed}_{corpus}.tsv")
+                d = {}
+                for r in csv.DictReader(open(f), delimiter="\t"):
+                    d[r["deploy_topk"]] = float(r["perplexity"])
+                per_seed.append(d)
+            out[corpus][arm] = [st.mean(d[k] for d in per_seed)
+                                for k in INSPAN_KS]
+    return out
+
 
 
 def load(arm, seed, corpus):
@@ -100,13 +114,14 @@ def main(outpath):
     axes[0].set_ylabel("perplexity  (mean $\\pm$ sd, n=5)", fontsize=9.5)
 
     # Panel (d): the in-span control.
+    inspan = load_inspan()
     ax = axes[3]
     width = 0.26
     for i, arm in enumerate(ARMS):
         color, _, _ = STYLE[arm]
         gains_in, gains_out = [], []
         for corpus in CORPORA:
-            v8 = INSPAN[corpus][arm]
+            v8 = inspan[corpus][arm]
             gains_in.append(100.0 * (min(v8) - v8[0]) / v8[0])
             mean = [st.mean([data[(arm, s, corpus)][k] for s in SEEDS]) for k in KS]
             gains_out.append(100.0 * (min(mean) - mean[0]) / mean[0])
@@ -122,17 +137,20 @@ def main(outpath):
                     color="black", markersize=3, zorder=5)
         # The in-span bars are ~0 by construction; label them so the panel does
         # not read as missing data.
-        ax.annotate(f"{st.mean(gains_in):.2f}%",
-                    xy=(0 + (i - 1) * width, 0), xytext=(0, -3),
-                    textcoords="offset points", ha="center", va="top",
-                    fontsize=6.5, color=color, fontweight="bold")
+        ax.annotate(f"{LABEL[arm]} {st.mean(gains_in):+.2f}%",
+                    xy=(0.03, 0.95 - i * 0.065), xycoords="axes fraction",
+                    ha="left", va="top", fontsize=7.0, color=color,
+                    fontweight="bold")
     ax.axhline(0, color="black", linewidth=0.9)
     ax.set_xticks([0, 1])
     ax.set_xticklabels(["8k\n(in span)", "16k\n(out of span)"], fontsize=9)
     ax.set_ylabel("best-budget gain over\nfull attention (%)", fontsize=9.5)
-    ax.set_title("The control:\nno interior gain in span", fontsize=11)
+    ax.set_title("The control: the gain\nnear-vanishes in span", fontsize=11)
     ax.grid(alpha=0.25, axis="y", linewidth=0.5)
     ax.tick_params(labelsize=9)
+    # headroom above y=0 so the in-span labels do not collide with the title
+    _lo, _hi = ax.get_ylim()
+    ax.set_ylim(_lo, max(_hi, 0) + 0.42 * (max(_hi, 0) - _lo))
     ax.annotate("same absolute budget\n(~4k attended tokens)",
                 xy=(0.5, 0.02), xycoords="axes fraction", ha="center",
                 fontsize=7.5, style="italic", color="#444444")
