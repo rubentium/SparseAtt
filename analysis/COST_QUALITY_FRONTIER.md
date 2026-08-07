@@ -36,11 +36,61 @@ Every sparsified operating point, all selectors, Mixed vs Dense at the same budg
 | context | Mixed beats Dense | median delta | best cell |
 |---|---|---:|---:|
 | **8k (in span)** | **38 of 42 cells** | **-3.3%** | -19.8% |
-| 16k | 3 of 10 cells | +0.4% | -1.1% |
-| 30k | 10 of 20 cells | +0.8% | -15.1% |
+| 16k (all selectors, FineWeb-only coverage) | 3 of 10 cells | +0.4% | -1.1% |
+| **30k (all selectors, all 3 corpora)** | **17 of 30 cells** | **-0.42%** | **-17.84%** |
 
-The in-span result is strong and the 16k result is the weakest cell in the whole analysis
-and must be reported as such. **Do not aggregate these three rows into one number.**
+> **CORRECTED 2026-08-06.** The 30k row previously read "10 of 20 cells / +0.8% /
+> -15.1%". That silently **dropped all ten PG19 cells**. Verified by recount over
+> SECTION 1: arXiv 8/10, FineWeb 2/10, PG19 7/10 = 17/30. The exclusion
+> *understated our own result*. Any derived strict-Pareto total computed from the
+> 20-cell version is likewise an undercount.
+
+**The "16k is the weakest stratum" claim was an artifact of corpus coverage, not a
+property of 16k.** The 16k row above rests on **FineWeb-only** data (5 selectors x
+2 sparsified budgets = 10 cells; no arXiv, no PG19) — and FineWeb is precisely the
+corpus where all three arms sit within ~1% of each other. See the densified ladder
+below, which adds the two missing corpora.
+
+**Do not aggregate these three rows into one number** — they differ in corpus
+coverage, selector set, and budget grid.
+
+## Result 1b — Densified `moba_topk` ladder (2026-08-06, campaigns `SCALE3B_20260802` + `SEED365M_16K_20260806`)
+
+The rows above use whatever grid each context happened to have. A matched 5-point
+`moba_topk` ladder (1.0 / ~0.5 / 0.25 / 0.125 / 0.0625) across **all three corpora**
+was then run at 16k and 30k for 3B, and at 16k for all five 365M training seeds.
+
+3B, matched ladder, all 3 corpora (15 cells per context):
+
+| context | Mixed beats Dense | median delta |
+|---|---|---:|
+| 16k | **14 of 15** | **-3.93%** |
+| 30k | 12 of 15 | -15.15% |
+
+At 16k this replaces "3 of 10, +0.4%" with **14 of 15, -3.93%** — the earlier
+figure was a coverage artifact.
+
+**Two new structural findings** (see `SEEDED_LADDER_RESULT.md` for the n=5 detail):
+
+1. **Interior optima (a real U-curve).** At 16k every arm x corpus has a minimum
+   *bracketed on both sides* — sparsifying to 25% of blocks **improves** ppl over
+   full attention. At 365M this holds in **45/45 seed-runs with zero variance in
+   argmin location**. At 30k every minimum is at the **edge** (k=15), which is the
+   known pathological-baseline regime — do NOT sell 30k as an efficiency win.
+2. **A crossover, not a blanket win.** At 365M (n=5, exact permutation test) Mixed
+   is *significantly worse* than Dense at full budget (arXiv +4.11%, p=.024) and
+   *significantly better* at tight budget (arXiv -10.14%, p=.0079), flipping sign
+   at k=32 in all three corpora. Mixed trades full-attention quality for sparsity
+   tolerance.
+
+**Scale caveat:** at 3B Mixed wins at *every* budget including full; at 365M it
+loses at full. The loose-budget sign is **scale-dependent**. Only the tight-budget
+win and the crossover replicate at both scales. The 3B "14 of 15" is budget-mixed
+and its loose end is contradicted at 365M — report per-budget, not aggregated.
+
+**M2D20 negative result:** at 30k M2D20 beats Dense in only **3 of 15** cells
+(FineWeb full attention 33.79 vs Dense 26.86). The anneal arm degrades badly at
+long context. This is a real finding, not noise, and should be reported.
 
 ## Result 2 — The exchange rate (the cleanest headline)
 

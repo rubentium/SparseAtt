@@ -966,7 +966,14 @@ D4(a).  IN-SPAN (8k) ROBUSTNESS: DO SPARSE-TRAINED ARMS DEGRADE LESS UNDER DEPLO
     corpus            365M Dense / Mixed      1.2B Dense / Mixed      3B Dense / Mixed
     fineweb           1.732 / 1.318           1.743 / 1.275           1.743 / 1.317
     pg19              1.829 / 1.307           1.949 / 1.320           1.882 / 1.330
-    arxiv             3.051 / 1.821           3.157 / 1.798           NOT MEASURED at 3B/8192
+    arxiv             3.051 / 1.821           3.157 / 1.798           2.964 / 1.738
+      [CORRECTED 2026-08-06: previously read "NOT MEASURED at 3B/8192". This was FALSE.
+       The data is in PAPER_CONTEXT.txt SECTION 1 lines 153-157 (arxiv_ood_windows, 3B):
+       budget 4 -> Dense 38.468 / Mixed 22.609 / M2D20 23.867; dense-deploy baseline
+       -> 12.980 / 13.006 / 12.907. Ratios 38.468/12.980 = 2.964, 22.609/13.006 = 1.738,
+       23.867/12.907 = 1.849. The omission was a compiler gap (arXiv was left out of the
+       3B corpus list), not missing data. Filling it STRENGTHENS the claim: the arXiv
+       row is now complete at all three scales.]
 
   VERDICT (a): *** ALL THREE SCALES AGREE, AND THE AGREEMENT IS QUANTITATIVELY TIGHT. ***
   The dense arm degrades by 1.73-3.16x at budget 4 while sparse-trained arms degrade by only
