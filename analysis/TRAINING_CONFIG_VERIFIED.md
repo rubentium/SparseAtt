@@ -25,7 +25,7 @@ not confound any comparison between arms.
 | tier | steps | tokens/step | **actual tokens** |
 |---|---|---|---|
 | 3B | 100,000 | 491,520 | **49.15B** |
-| 365M | 44,000 | 491,520 | **21.63B** |
+| 365M | 44,000 | **163,840** | **7.21B** |
 
 Both drafts state the 3B campaign trained on **60B tokens**. That is **wrong by 22%**.
 The "60b" string is a *directory name* (`l8k3b_dense_60b`) that was adopted as if it were
@@ -104,3 +104,31 @@ blocks, so nrb=63 is effectively full attention and nrb=11 is the sparsest expos
 - 1.2B tier token budget — not covered by the configs inspected here.
 - Wall-clock/FLOP cost per arm (errata O2) — needs instrumentation, not just configs.
 - Environment lockfile for the archival artifact.
+
+
+---
+
+## CORRECTION (2026-08-07): the 365M token budget was wrong by 3x
+
+This file originally recorded **21.63B** tokens for the 365M tier. That was produced by
+applying the **3B** tier's 491,520 tokens/step (60 sequences) to the 365M tier.
+
+The 365M training logs state plainly:
+
+    World size (GPUs):                        1
+    Effective batch size (seqs/step):         20
+    Total optimizer steps:                    44000  (capped by max_steps; 0.29 epochs)
+
+So 365M is **20 seqs/step = 163,840 tokens/step**, giving
+44,000 x 20 x 8192 = **7.21B tokens**.
+
+Independent corroboration from the same header: 44,000 x 20 = 880,000 sequences over a
+3,027,764-example split = 0.291 epochs, matching the reported "0.29 epochs" exactly.
+The 21.63B figure would imply 0.87 epochs, contradicting the log.
+
+**The two tiers genuinely differ in effective batch size (365M: 20, 3B: 60).** This is
+real, not a transcription error, and must not be harmonised away. The 3B figure of
+491,520 tokens/step and 49.15B total is unaffected and remains correct.
+
+Caught while regenerating the v8 drafts: a writer flagged that the stated effective
+batch size and the stated token total were mutually inconsistent.
