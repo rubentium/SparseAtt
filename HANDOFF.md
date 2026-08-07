@@ -161,3 +161,30 @@ directory. `.gitignore` now also blocks `*.bin`, `*.safetensors`, `*.pt`,
 
 Whether to reinstate the withdrawn 365M retrieval claims. Left for you —
 it's a judgement call about scope, not a factual question.
+
+## Note on `DRAFT_opus_v9.md` — it is an intermediate snapshot
+
+The committed Opus draft is **9,432 words**, not the 8,994 the writer finished
+with. The 8,994 version was lost when local scratch was cleared; the committed
+copy is the only surviving one.
+
+This was diagnosed by the writer against its own working record, and the
+finding is benign:
+
+**No section, table, figure, appendix, claim or number is missing.** The
+~438-word gap is compression only — a "Conditional computation" paragraph in
+Related Work, the §7.1 limitation list merged from 14 items to 12, shortened
+table/figure captions, dropped arXiv IDs, and sentence-level tightening.
+
+Everything mandated for v9 is present at 9,432 words: the paired-inference
+correction (0.0625 floor stated before any p-value, one-sided 0.03125 flagged
+as at-floor), the robustness argument, the 37.2% calibration section, the
+reproducibility section with bit-identical verification, the
+differential-degradation reframing, the self-refuting in-span control, and the
+Appendix B retraction list.
+
+**The only defect is that it exceeds the 9,000-word cap by ~432 words.** If the
+cap matters for the venue, it needs a fresh trimming pass. The content does not
+need revisiting.
+
+For contrast, `DRAFT_gpt_v9.md` at 8,952 words is within cap.
