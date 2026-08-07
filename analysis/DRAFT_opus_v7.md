@@ -18,8 +18,10 @@ something sharper and more falsifiable: **a crossover**.
 At 365M parameters, with **five genuine training seeds per arm** and exact permutation
 tests, a model trained under block-sparse attention (*Mixed*) is **worse** than a densely
 trained model at loose attention budgets and **better** at tight ones, with the sign
-flipping at an interior budget in **3 of 3 corpora**. Crucially, this holds **both in span
-and out of span**: at the 8k training length the flip is at a retained fraction of 0.25
+flipping at an interior budget in **3 of 3 corpora in span and 2 of 3 out of span** (16k
+FineWeb is the exception: Mixed is nominally better at full attention there, p=0.83, and the
+per-seed deltas change sign twice). Crucially, the crossover holds **both in span and out of
+span**: at the 8k training length the flip is at a retained fraction of 0.25
 (arXiv +3.49% at full attention, −7.04% at fraction 0.0625) and at 16k it is at 0.25 as well
 (arXiv +4.11% full, −10.14% tight). The crossover is therefore a property of the **training
 scheme**, not of evaluating outside the training length. Sparse exposure buys budget
@@ -309,8 +311,10 @@ k ∈ {128, 64, 32, 16, 8} — same budget *fractions* at twice the context.
 | 8 (0.0625) | −10.14%, p=.008 | −4.21%, p=.008 | −6.59%, p=.008 |
 
 The two tables have the same shape. In both, the sign flips at a retained fraction of
-0.125–0.25 in **3 of 3 corpora**, Mixed positive above the flip and negative below it in
-**6 of 6 corpus × span combinations**. Magnitudes are larger out of span (−10.14% versus
+0.125–0.25 in **3 of 3 corpora in span and 2 of 3 out of span**, with Mixed positive above
+the flip and negative below it in **5 of 6 corpus × span combinations**. The exception is
+16k FineWeb, where Mixed is nominally better at full attention (p=0.83, per-seed deltas
+−0.21, +1.06, +0.89, −1.10, −4.21) and the ordering is therefore not monotone. Magnitudes are larger out of span (−10.14% versus
 −7.04% at the tightest budget) but the structure does not depend on extrapolation. **The
 crossover is a property of the training scheme, not of evaluating outside the training
 length.**
