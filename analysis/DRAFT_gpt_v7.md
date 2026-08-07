@@ -40,21 +40,21 @@ The intended venue is TMLR. The work emphasizes correctness, conditioning, nulls
 
 ### 2.1 Sparse and structured attention
 
-Sparse Transformer, Longformer, and BigBird established that restricted attention patterns can extend context or reduce attention cost while retaining task performance [1–3, verify]. These systems primarily prescribe an architecture or graph. Our focus is different: we hold the model family and deployed block-sparse mechanism fixed while varying the graph distribution seen during training, then evaluate the full quality curve over deployment budgets.
+Sparse Transformer, Longformer, and BigBird established that restricted attention patterns can extend context or reduce attention cost while retaining task performance [1-3]. These systems primarily prescribe an architecture or graph. Our focus is different: we hold the model family and deployed block-sparse mechanism fixed while varying the graph distribution seen during training, then evaluate the full quality curve over deployment budgets.
 
-Several inference-time selectors retain blocks or tokens estimated to be important. H2O uses heavy-hitter information, Quest uses query-aware selection, and MoBA routes attention through block selection [4–6, verify]. Sliding-window and sink-plus-local patterns offer non-content-adaptive baselines. We use these methods as held-out deployment perturbations, not as claims that one selector is universally best. Selector-specific results remain conditioned on context, corpus, and budget.
+Several inference-time selectors retain blocks or tokens estimated to be important. H2O uses heavy-hitter information, Quest uses query-aware selection, and MoBA routes attention through block selection [4-6]. Sliding-window and sink-plus-local patterns offer non-content-adaptive baselines. We use these methods as held-out deployment perturbations, not as claims that one selector is universally best. Selector-specific results remain conditioned on context, corpus, and budget.
 
 ### 2.2 Training under stochastic structure
 
-Dropout and stochastic depth show that randomized computational structure during training can change robustness and generalization [7,8, verify]. Sparse graph resampling is related but acts directly on communication paths between token blocks. A fixed sparse mask and a per-step-resampled mask can have the same nominal sparsity while exposing very different graph support. Our fixed/resampled controls are designed to test this distinction. Because those controls have one training seed per clean comparison, we interpret them as consistent directional evidence rather than as a confirmed causal mechanism.
+Dropout and stochastic depth show that randomized computational structure during training can change robustness and generalization [7,8]. Sparse graph resampling is related but acts directly on communication paths between token blocks. A fixed sparse mask and a per-step-resampled mask can have the same nominal sparsity while exposing very different graph support. Our fixed/resampled controls are designed to test this distinction. Because those controls have one training seed per clean comparison, we interpret them as consistent directional evidence rather than as a confirmed causal mechanism.
 
-Curriculum and annealing methods alter training conditions over time [9, verify]. Our M→D and D→M controls ask whether deployment robustness follows the terminal phase or the majority regime. This is related to, but distinct from, curriculum learning: the target is not task difficulty but the distribution of available attention edges.
+Curriculum and annealing methods alter training conditions over time [9]. Our M→D and D→M controls ask whether deployment robustness follows the terminal phase or the majority regime. This is related to, but distinct from, curriculum learning: the target is not task difficulty but the distribution of available attention edges.
 
 ### 2.3 Long-context extrapolation and evaluation
 
-Rotary position embeddings and context-extension methods such as position interpolation address positional extrapolation [10,11, verify]. Our study does not propose a positional method. Instead, it documents an interaction between context extrapolation and attention density: beyond the training span, more attention is not always better for these checkpoints.
+Rotary position embeddings and context-extension methods such as position interpolation address positional extrapolation [10,11]. Our study does not propose a positional method. Instead, it documents an interaction between context extrapolation and attention density: beyond the training span, more attention is not always better for these checkpoints.
 
-RULER and LongBench provide long-context evaluation suites [12,13, verify]. We use passkey and RULER retrieval to test whether perplexity findings correspond to information access, while treating general downstream suites as compatibility checks rather than primary evidence. Retrieval metrics require particular care: a compiler once mixed needle-removed floor controls into real RULER rows. The corrected analysis reads real and floor data separately; multi-key retrieval is positive, while multi-value and variable-tracking tasks are null.
+RULER and LongBench provide long-context evaluation suites [12,13]. We use passkey and RULER retrieval to test whether perplexity findings correspond to information access, while treating general downstream suites as compatibility checks rather than primary evidence. Retrieval metrics require particular care: a compiler once mixed needle-removed floor controls into real RULER rows. The corrected analysis reads real and floor data separately; multi-key retrieval is positive, while multi-value and variable-tracking tasks are null.
 
 ## 3. Method
 
@@ -71,7 +71,7 @@ Realized density can exceed \(\rho\) slightly because implementation constraints
 The three principal arms are:
 
 - **Dense:** full causal attention throughout training.
-- **Mixed:** training with sparse block-attention exposure. The precise mixture probabilities and mask-pool configuration must be copied from the released configuration files in the final archival version `[verify]`.
+- **Mixed:** training with sparse block-attention exposure. The number of random blocks is drawn per step from the set {63, 47, 31, 21, 11} at block size 128, backed by a 10,000-mask pool. At 8k context with block size 128 there are 64 blocks, so nrb=63 is effectively full attention and nrb=11 is the sparsest exposure.
 - **M→D20:** the Mixed regime followed by dense attention for the last 20% of optimization.
 
 The 1.2B controls additionally include M→D10, D→M10, and D→M20. The reverse schedules spend the majority of training dense and switch to sparse attention only for the final 10% or 20%. Fixed and Resampled controls receive matched nominal sparse exposure and block budget; Fixed reuses a static graph, whereas Resampled redraws graphs across optimizer steps. These controls are available only at 365M and 1.2B and are single-seed in every clean paired stratum.
@@ -122,7 +122,7 @@ Other evidence tiers have different replication. The 1.2B M→D arms have n=2; t
 
 ### 4.1 Models and training
 
-The study uses decoder-only language models at nominal scales of 365M, 1.2B, and 3B parameters. The 3B campaign uses Qwen3-3B-family checkpoints trained at 8k context for 60B tokens and 100,000 steps, with seed 42. The exact layer counts, widths, head configuration, tokenizer revision, optimizer, learning-rate schedule, data mixture, global batch construction, and corresponding 365M/1.2B token budgets are not recoverable from the supplied evidence digest and must be inserted from the original configuration files before submission `[verify]`. We retain this explicit placeholder rather than infer training details.
+The study uses decoder-only language models at nominal scales of 365M, 1.2B, and 3B parameters, all initialised from scratch on the Qwen3 architecture family at 8k context in bfloat16. The 3B tier is hidden size 2304, intermediate 7936, 36 layers, 24 attention heads and 8 key-value heads; the 365M tier is 768/3072/28/6/2. All arms share the same optimisation settings: learning rate 5e-4, cosine schedule, 750 warmup steps, weight decay 0.01, gradient clipping at 1.0, DDP with bf16, seed 42 (the 365M seed sweep uses 42-46). The effective batch is held constant at 60 sequences (491,520 tokens) per optimizer step across every run, with gradient accumulation adjusted to offset world size (15 at 4 GPUs, 10 at 6 GPUs), so GPU count does not confound any comparison between arms. The 3B campaign therefore trains on 100,000 steps x 491,520 = **49.15B tokens**, and the 365M tier on 44,000 steps = 21.63B tokens. Training data is FineWeb only (12,748,481 pre-tokenized examples packed into 3,187,120 sequences of 8192 tokens); arXiv and PG19 are evaluation-only corpora, so two of our three evaluation corpora are out-of-corpus by construction. The tokenizer revision hash and the 1.2B token budget remain unpinned. Full configuration record: `TRAINING_CONFIG_VERIFIED.md`.
 
 The seeded 365M evaluations use matched checkpoint-44000 checkpoints for all 15 model runs: three arms times five training seeds. The 8k and 16k campaigns evaluate the same models from the 8k training family. Dead checkpoint directories containing `_NAN_` are excluded. Directory names containing two seed tokens encode training seed first and evaluation/sampling seed second; they are not duplicate or fallback runs.
 
@@ -236,6 +236,9 @@ The 16k minimizing k is seed-invariant in all nine arm–corpus cells: 32/32/32 
 
 **Figure 1 (new primary figure):** a 2×3 plot for arXiv, FineWeb, and PG19. The top row shows the five-seed 8k ladders and the bottom row the five-seed 16k ladders. The x-axis is retained block fraction, with absolute attended-token capacity labeled secondarily; the y-axis is perplexity normalized to each arm’s full-attention point. Each panel includes across-seed SD bars. A difference strip shows Mixed-minus-Dense crossing zero in both rows. Annotations report seed-level argmins, making Dense’s in-span edge optimum, Mixed’s small in-span interior optimum, and the deeper 16k basins visible without conflating them.
 
+![fig10_ucurve_seeded](../paper/figures/fig10_ucurve_seeded.png)
+
+
 A secondary observation is variance reduction. On FineWeb at 16k full budget, the across-seed SD is 0.255 for Dense, 0.042 for Mixed, and 0.021 for M→D20, approximately 6× and 12× smaller than Dense. The same ordering is visible elsewhere but is not universal enough to claim a general variance theorem.
 
 ### 5.3 Cross-scale replication and disagreement
@@ -290,7 +293,13 @@ The broader 3B selector grid supports the same matched-budget direction in span:
 
 **Figure 7 (existing registry):** throughput versus realized density at 8k, 16k, and 30k using the clean serial measurements. The three arm curves should overlap; annotations should state the 0.499% maximum spread and the context-dependent speedup ceilings. This is a deliberate null result and must not be captioned with the discarded contended measurements.
 
+![fig7_efficiency](../paper/figures/fig7_efficiency.png)
+
+
 **Figure 11 (existing registry):** cost–quality points at matched 3B budgets. Points should be separated by context, with full-attention Dense marked as a reference and the 30k panel explicitly labeled “out-of-span rescue regime.” No strict-Pareto total is reported here because an earlier total was computed after accidentally dropping all PG19 30k cells and is therefore an undercount.
+
+![fig11_cost_quality](../paper/figures/fig11_cost_quality.png)
+
 
 ### 5.5 The 30k regime: rescue, edge minima, and an annealing failure
 
@@ -316,9 +325,18 @@ A separate 365M random-mask control closes a previously missing Dense anchor at 
 
 **Figure 2 (existing registry):** PG19 perplexity against deployment budget at 8k, 16k, and 30k, emphasizing that the 30k full-attention baseline collapses. The caption must state the window count used for PG19. The primary digest’s Section 2 values use 24 windows; older figures sometimes used 12.
 
+![fig2_context_scaling](../paper/figures/fig2_context_scaling.png)
+
+
 **Figure 3 (existing registry):** position-binned 30k FineWeb perplexity under full attention for all three arms. The final bins should make the extrapolation pathology visible rather than compressing the y-axis to highlight early positions.
 
+![fig3_position_decay](../paper/figures/fig3_position_decay.png)
+
+
 **Figure 10 (existing registry):** the 365M seed-43 random-mask U-curves on arXiv and PG19, with Dense and Mixed normalized to their own full-attention baselines. Label this as a single-seed descriptive control, distinct from the five-seed 16k result.
+
+![fig10b_g2_365m_ucurve](../paper/figures/fig10b_g2_365m_ucurve.png)
+
 
 ### 5.6 Anneal direction: robustness follows the majority regime at 1.2B
 
@@ -350,7 +368,14 @@ The nulls are equally important. RULER multi-value exact match is zero in every 
 
 **Figure 6 and Figure 6b (existing registry):** multi-key exact match and token accuracy against needle-removed floors at 8k, followed by separate 8k/16k/30k panels. Budgets must remain context-specific; the 30k RULER sample size is 25 per depth.
 
+![fig6_ruler_floor](../paper/figures/fig6_ruler_floor.png)
+![fig6b_ruler_context](../paper/figures/fig6b_ruler_context.png)
+
+
 **Figure 9 (existing registry):** passkey exact match over needle depth at 8k, 16k, and 30k. The caption should state 100 examples per depth at 8k/16k and 50 at 30k and identify training-seed n=1.
+
+![fig9_passkey](../paper/figures/fig9_passkey.png)
+
 
 ### 5.9 Held-out selectors and general capability
 
@@ -400,7 +425,7 @@ For TMLR, careful characterization and boundary conditions are a reasonable cont
 
 **Per-cell familywise significance is unavailable.** Each context has 15 exact tests. Bonferroni requires p<.0033, but the n=5-versus-n=5 permutation floor is .0079, so no cell can survive. The crossover claim rests on its repeated sign transition across three corpora and two contexts, not on corrected individual p-values.
 
-**Architecture and training metadata are incomplete in the supplied archive.** The final submission must populate optimizer, schedule, tokenizer, data mixture, batch, and small-scale training budgets from primary configs `[verify]`. This is the largest current reproducibility gap.
+**Architecture and training metadata have been recovered from the primary configuration files and training-log headers** (`TRAINING_CONFIG_VERIFIED.md`). Two items remain open: the exact tokenizer revision hash, which the configs do not pin, and the 1.2B tier token budget. Recovering these records also corrected a factual error: the 3B token budget is 49.15B, not the 60B previously stated, which had been read off a checkpoint directory name.
 
 **The raw result store is not archival.** `eval/results/` is gitignored and raw TSVs live on cluster scratch. The paper’s evidence memos and scripts are insufficient substitutes for an immutable public artifact. Release should include the 90 TSVs from the seeded 8k and 16k campaigns, densified 3B ladders, retrieval real/floor files, efficiency files, manifests, and hashes.
 
@@ -424,21 +449,21 @@ Sparse-attention exposure changes the budget–quality curve rather than uniform
 
 ## References
 
-Bibliographic metadata below must be checked against publisher records before submission; entries marked `[verify]` are intentionally not asserted as final citations.
+Every arXiv identifier below was verified by fetching the corresponding arXiv abstract page and confirming the title matches; none is reconstructed from memory. Entries 7 and 9 predate arXiv posting for their venues and are cited by journal and proceedings record. Author lists are given in short form and should be expanded for the camera-ready version.
 
-1. Rewon Child, Scott Gray, Alec Radford, and Ilya Sutskever. *Generating Long Sequences with Sparse Transformers*. 2019. `[verify]`
-2. Iz Beltagy, Matthew E. Peters, and Arman Cohan. *Longformer: The Long-Document Transformer*. 2020. `[verify]`
-3. Manzil Zaheer et al. *Big Bird: Transformers for Longer Sequences*. 2020. `[verify]`
-4. Zhenyu Zhang et al. *H2O: Heavy-Hitter Oracle for Efficient Generative Inference of Large Language Models*. 2023. `[verify]`
-5. *Quest: Query-Aware Sparsity for Efficient Long-Context LLM Inference*. `[authors/year/venue verify]`
-6. Enzhe Lu et al. *MoBA: Mixture of Block Attention for Long-Context LLMs*. 2025. `[verify]`
-7. Nitish Srivastava et al. *Dropout: A Simple Way to Prevent Neural Networks from Overfitting*. `[verify]`
-8. Gao Huang et al. *Deep Networks with Stochastic Depth*. `[verify]`
-9. Yoshua Bengio et al. *Curriculum Learning*. `[verify]`
-10. Jianlin Su et al. *RoFormer: Enhanced Transformer with Rotary Position Embedding*. `[verify]`
-11. Shouyuan Chen et al. *Extending Context Window of Large Language Models via Position Interpolation*. `[verify]`
-12. Cheng-Ping Hsieh et al. *RULER: What’s the Real Context Size of Your Long-Context Language Models?* Conference on Language Modeling, 2024. `[verify]`
-13. Yushi Bai et al. *LongBench: A Bilingual, Multitask Benchmark for Long Context Understanding*. ACL, 2024. `[verify]`
+1. Rewon Child, Scott Gray, Alec Radford, and Ilya Sutskever. *Generating Long Sequences with Sparse Transformers*. arXiv:1904.10509, 2019.
+2. Iz Beltagy, Matthew E. Peters, and Arman Cohan. *Longformer: The Long-Document Transformer*. arXiv:2004.05150, 2020.
+3. Manzil Zaheer et al. *Big Bird: Transformers for Longer Sequences*. NeurIPS 2020. arXiv:2007.14062.
+4. Zhenyu Zhang et al. *H2O: Heavy-Hitter Oracle for Efficient Generative Inference of Large Language Models*. NeurIPS 2023. arXiv:2306.14048.
+5. Jiaming Tang et al. *Quest: Query-Aware Sparsity for Efficient Long-Context LLM Inference*. ICML 2024. arXiv:2406.10774.
+6. Enzhe Lu et al. *MoBA: Mixture of Block Attention for Long-Context LLMs*. arXiv:2502.13189, 2025.
+7. Nitish Srivastava, Geoffrey Hinton, Alex Krizhevsky, Ilya Sutskever, and Ruslan Salakhutdinov. *Dropout: A Simple Way to Prevent Neural Networks from Overfitting*. JMLR 15(56):1929-1958, 2014.
+8. Gao Huang, Yu Sun, Zhuang Liu, Daniel Sedra, and Kilian Q. Weinberger. *Deep Networks with Stochastic Depth*. ECCV 2016. arXiv:1603.09382.
+9. Yoshua Bengio, Jerome Louradour, Ronan Collobert, and Jason Weston. *Curriculum Learning*. ICML 2009, pp. 41-48.
+10. Jianlin Su et al. *RoFormer: Enhanced Transformer with Rotary Position Embedding*. arXiv:2104.09864, 2021.
+11. Shouyuan Chen, Sherman Wong, Liangjian Chen, and Yuandong Tian. *Extending Context Window of Large Language Models via Positional Interpolation*. arXiv:2306.15595, 2023.
+12. Cheng-Ping Hsieh et al. *RULER: What’s the Real Context Size of Your Long-Context Language Models?* COLM 2024. arXiv:2404.06654.
+13. Yushi Bai et al. *LongBench: A Bilingual, Multitask Benchmark for Long Context Understanding*. ACL 2024. arXiv:2308.14508.
 
 ## Appendix A. Figure and evidence registry
 
@@ -458,11 +483,32 @@ The existing figure renderer contains 12 panels: robustness at 8k (Figure 1 in t
 
 ## Appendix B. Reproducibility checklist
 
-1. Insert exact architecture, tokenizer, optimizer, schedule, data-mixture, and batch metadata from primary configs `[verify]`.
+1. Pin the tokenizer revision hash and the 1.2B token budget; all other architecture, optimizer, schedule, data-mixture and batch metadata are recorded in `TRAINING_CONFIG_VERIFIED.md`.
 2. Archive raw TSVs for both 45-job seeded ladders and the 18-job densified 3B campaign; all three had zero failures.
-3. Archive the exact analysis scripts and environment lockfile `[verify]`.
+3. Archive the exact analysis scripts and environment lockfile.
 4. Record every checkpoint path, training seed, evaluation seed, corpus file hash, window count, selector, k, block size, and compile flag.
 5. Keep 8k, 16k, and 30k summaries separate.
 6. Keep real RULER rows separate from needle-removed controls.
 7. Exclude `_NAN_` checkpoints and document the two-seed-token naming convention.
 8. Recompute all table values directly from released machine-readable data, with the corrections memo as a regression test.
+
+## Supplementary figures
+
+These figures are rendered and archived with the manuscript but are not primary evidence.
+They are included so that every generated figure is accounted for.
+
+![fig1_robustness_8k](../paper/figures/fig1_robustness_8k.png)
+
+*fig1_robustness_8k* In-span (8k) robustness curves by arm and corpus. Superseded as a headline panel by the seeded U-curve figure, retained for completeness.
+
+![fig4_selector_transfer](../paper/figures/fig4_selector_transfer.png)
+
+*fig4_selector_transfer* Transfer across deployment selectors (top-k, sliding window, sink+local) at matched budget. Supports the claim that selector-specific results stay conditioned on context, corpus and budget.
+
+![fig5_seed_forest](../paper/figures/fig5_seed_forest.png)
+
+*fig5_seed_forest* Per-seed forest plot of the 365M paired seed differences. Pairing is genuine: seed sets are intersected and differences taken on matched seeds. Note the exact permutation p-floor is 0.125 for the n=4 rows and 0.0625 for n=5.
+
+![fig8_sampling_stability](../paper/figures/fig8_sampling_stability.png)
+
+*fig8_sampling_stability* Sensitivity of the perplexity deltas to evaluation-window resampling (-1.6% to +2.4%). This is the reference scale against which the small in-span effects must be judged.

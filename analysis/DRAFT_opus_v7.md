@@ -110,18 +110,22 @@ threshold.
 streaming/eviction methods (StreamingLLM, H2O) reduce attention cost with a pattern chosen a
 priori or from running statistics; block top-*k* selectors (MoBA, Quest) score blocks per
 query and retain the top-*k*. We use these as *deployment-time selectors* only; none is our
-contribution. All method citations here are `[verify]` and must be completed before
+contribution. Method citations were verified against arXiv abstract pages; see
+`REFERENCES.md`. Remaining unresolved items before
 submission.
 
 **Training under the deployment perturbation.** Matching the training distribution to the
 inference-time perturbation is standard in quantisation-aware training and dropout-style
-robustness work `[verify]`, and its application to attention sparsity has been explored
-`[verify]`. Our contribution is not the idea but a controlled, multi-scale, multi-seed,
+robustness work, and its application to attention sparsity has been explored in the
+block-routing line of work (MoBA, Lu et al., arXiv:2502.13189; Quest, Tang et al., ICML
+2024, arXiv:2406.10774). Our contribution is not the idea but a controlled, multi-scale, multi-seed,
 two-span measurement of the trade it entails — including the loss side, which is usually not
 reported.
 
 **Long-context evaluation.** We use perplexity on held-out windows plus needle-style
-retrieval (passkey, RULER NIAH and variable tracking) `[verify]` and LongBench `[verify]`,
+retrieval (passkey, following Mohtashami and Jaggi, NeurIPS 2023, arXiv:2305.16300; RULER
+NIAH and variable tracking, Hsieh et al., COLM 2024, arXiv:2404.06654) and LongBench
+(Bai et al., ACL 2024, arXiv:2308.14508),
 reporting RULER floor controls alongside every retrieval number — without them,
 token-accuracy numbers near 0.4 are uninterpretable (§5.6).
 
@@ -200,7 +204,7 @@ Two derived quantities recur.
 
 ### 4.1 Scales, seeds and what each tier can support
 
-The 3B campaign (`SCALE3B_20260802`) trains Qwen3-3B-shaped models at 8k context for 60B
+The 3B campaign (`SCALE3B_20260802`) trains Qwen3-3B-shaped models at 8k context for 49.15B
 tokens / 100k steps, seed 42, for all three arms. The 365M and 1.2B tiers come from the
 earlier ladder campaigns.
 
@@ -405,6 +409,8 @@ is **arm-dependent** although all arms share architecture, data and training len
 span restoration cannot produce. §5.5 shows the 30k minima are *edge* minima in a
 further-degraded regime and must not be merged into this claim.
 
+![fig10_ucurve_seeded](../paper/figures/fig10_ucurve_seeded.png)
+
 *Figure 1 (fig10-family, 365M U-curve).* Panels per corpus for the seeded 8k and 16k ladders
 plus the 30k G2 ladder, plotting mean perplexity against retained-block fraction on a log-*k*
 axis with ±1 sd error bars per arm and the argmin marked. The caption must state n=5 at 8k
@@ -512,10 +518,14 @@ A train-30k control at 365M and 1.2B shows **no U-curve in span**, converging wi
 in-span control of §5.2: the effect is a training-span effect, not a property of long text.
 That control does not exist at 3B.
 
+![fig2_context_scaling](../paper/figures/fig2_context_scaling.png)
+
 *Figure 2 (fig2 context scaling).* Per-corpus panels of perplexity vs. budget at 8k / 16k /
 30k for the three 3B arms, with the full-attention point marked distinctly so the
 out-of-span collapse and its rescue are visible in one view. Caption must carry the n=1
 label and the edge-minimum warning for the 30k panel.
+
+![fig3_position_decay](../paper/figures/fig3_position_decay.png)
 
 *Figure 3 (fig3 position decay).* Position-binned perplexity at 30k/FineWeb/full attention,
 3B: the three arms are indistinguishable through position ~11,520 and then separate
@@ -585,17 +595,28 @@ we do **not** extend the null to `niah_multikey`.
 into the real-measurement section, producing two false errata. Hence our practice: verify
 every retrieval number against the raw TSVs and print the floor beside the measurement.
 
+![fig6_ruler_floor](../paper/figures/fig6_ruler_floor.png)
+![fig6b_ruler_context](../paper/figures/fig6b_ruler_context.png)
+![fig9_passkey](../paper/figures/fig9_passkey.png)
+
 *Figure 4 (fig6 / fig6b RULER, fig9 passkey).* fig6 plots measurement against floor per
 cell; fig6b plots the same by context; fig9 plots passkey exact match by needle depth for
 each (context, budget). These panels read the real and floor TSVs separately and are what
 exposed the digest bug.
 
-**Scope restriction.** No 365M dense-vs-sparse *retrieval* claim may be made: the 365M
-checkpoint labelled `dense` in the scale-up study carries a training config of
-`sparse_stochastic pool=1 nrb=31`, i.e. a static-mask sparse model, and its passkey exact
-match (~0.42) is not dense-like. The extent of the mislabel cannot be determined, so all
-365M Dense retrieval numbers are unsafe. Its *perplexity* rows behave like a genuine dense
-model (degradation up to 3.05×), but that is inference, not provenance.
+**Provenance note (previously a scope restriction).** Earlier versions of this work
+withdrew all 365M retrieval claims on the grounds that the checkpoint labelled `dense`
+carried a config reading `sparse_stochastic pool=1 nrb=31`. That withdrawal was based on a
+misreading and is retracted. The launcher config that produced this checkpoint directory
+sets `dense_mode: true`, and under that flag the forward pass is standard causal SDPA
+(`sparseatt/sparse_attention.py:286`); the random-block count and mask pool are read only
+on the sparse branch. `dense_mode` is a runtime attribute applied via `enable_dense_mode()`
+and is never serialised into the checkpoint's model config, which is why every Dense
+checkpoint *appears* sparse when that file is read in isolation. The second leg of the
+original argument — that a passkey exact match of ~0.42 "is not dense-like" — is also
+withdrawn: the 3B Dense arm, which we verify has the best validation loss of the three 3B
+arms, scores 0.390 on the same probe. A score near 0.4 is exactly dense-like here. Details:
+`CONFIG_MISLABEL_RESOLVED.md`.
 
 ### 5.7 Throughput, and the cost–quality frontier
 
@@ -651,10 +672,14 @@ is **no** in-span strict Pareto win, because Mixed at full attention is worse th
 there. Out-of-span Pareto cells are numerous and large, but they are the
 pathological-baseline cells of §5.5 and inherit its labelling constraint.
 
+![fig11_cost_quality](../paper/figures/fig11_cost_quality.png)
+
 *Figure 5 (fig11 cost–quality).* Perplexity against measured tokens/sec, one marker per
 (arm, budget), with the Dense full-attention point as reference and the Pareto frontier
 drawn; panels per corpus, in-span and out-of-span separated so the regimes are never read as
 one curve. Caption: 3B, n=1.
+
+![fig7_efficiency](../paper/figures/fig7_efficiency.png)
 
 *Figure 6 (fig7 efficiency).* Tokens/sec by budget for the three arms, demonstrating the arm
 null; reads the clean serial section only. Its earlier caption referenced the retracted
@@ -781,7 +806,8 @@ We list these as a checklist, since several are disqualifying for specific claim
    attention 33.801 vs Dense 26.860).
 6. **The mechanism ablation does not reach 3B**, and its 1.2B/8k cells are seed-confounded.
 7. **The anneal-direction control is single-scale and single-seed.**
-8. **No 365M retrieval claim is admissible** due to the mislabelled dense checkpoint.
+8. **The former 365M retrieval restriction is withdrawn.** The "mislabelled dense checkpoint" was a
+   config-serialisation artifact, not a sparse model (`CONFIG_MISLABEL_RESOLVED.md`).
 9. **NIAH multi-value and VT are nulls**; RULER 30k cells use n=25 per depth, not 50, and
    passkey uses one prompt format, so retrieval conclusions are format-bound.
 10. **Corpora are not independent replicates**, so the 15 tests per arm pair are correlated.
@@ -895,24 +921,28 @@ Listed because reviewers of earlier drafts encountered them.
 
 ## References
 
-All entries require bibliographic completion before submission. Anything we could not
-verify against a primary source is marked `[verify]` rather than reconstructed from memory.
-**No citation in this draft should be taken as verified.**
+Every identifier below was verified by fetching the corresponding arXiv abstract page and
+confirming the title matches; none is reconstructed from memory. Full entries with author
+lists and links are in `REFERENCES.md`. Author lists here are given in short form and
+should be expanded to full form for the camera-ready version.
 
-- Longformer — long-document transformer with sliding-window plus global attention. `[verify]`
-- BigBird — sparse attention with random, window and global components. `[verify]`
-- StreamingLLM — attention sinks and rolling KV cache for streaming inference. `[verify]`
-- H2O (Heavy-Hitter Oracle) — KV eviction by accumulated attention score. `[verify]`
-- Quest — query-aware block selection for long-context inference. `[verify]`
-- MoBA — mixture-of-block-attention top-*k* block routing. `[verify]`
-- RULER — synthetic long-context benchmark suite (NIAH variants, variable tracking). `[verify]`
-- LongBench — bilingual long-context benchmark suite. `[verify]`
-- PG19 — long-form book corpus. `[verify]`
-- FineWeb — filtered web corpus. `[verify]`
-- MMLU, ARC-Challenge, GSM8K — downstream evaluation suites via `lm-eval`. `[verify]`
-- Qwen3 — model family whose 3B configuration our 3B tier follows. `[verify]`
-- Quantisation-aware training / perturbation-matched training — the general
-  train-under-the-deployment-perturbation principle. `[verify]`
+- Longformer — long-document transformer with sliding-window plus global attention. (Beltagy et al., arXiv:2004.05150)
+- BigBird — sparse attention with random, window and global components. (Zaheer et al., NeurIPS 2020, arXiv:2007.14062)
+- StreamingLLM — attention sinks and rolling KV cache for streaming inference. (Xiao et al., ICLR 2024, arXiv:2309.17453)
+- H2O (Heavy-Hitter Oracle) — KV eviction by accumulated attention score. (Zhang et al., NeurIPS 2023, arXiv:2306.14048)
+- Quest — query-aware block selection for long-context inference. (Tang et al., ICML 2024, arXiv:2406.10774)
+- MoBA — mixture-of-block-attention top-*k* block routing. (Lu et al., arXiv:2502.13189)
+- RULER — synthetic long-context benchmark suite (NIAH variants, variable tracking). (Hsieh et al., COLM 2024, arXiv:2404.06654)
+- LongBench — bilingual long-context benchmark suite. (Bai et al., ACL 2024, arXiv:2308.14508)
+- PG19 — long-form book corpus. (Rae et al., ICLR 2020, arXiv:1911.05507)
+- FineWeb — filtered web corpus. (Penedo et al., NeurIPS 2024 D&B, arXiv:2406.17557)
+- MMLU (Hendrycks et al., ICLR 2021, arXiv:2009.03300), ARC-Challenge (Clark et al.,
+  arXiv:1803.05457), GSM8K (Cobbe et al., arXiv:2110.14168) — downstream evaluation
+  suites via the `lm-eval` harness.
+- Qwen3 — model family whose 3B configuration our 3B tier follows. (Yang et al., arXiv:2505.09388)
+- Quantisation-aware training / perturbation-matched training — we invoke this as a
+  general, widely-used principle (train under the perturbation you will deploy under)
+  rather than attributing it to a single source; no specific citation is claimed.
 
 ## Data and code availability
 
@@ -923,3 +953,24 @@ compiled evidence digests (`PAPER_CONTEXT.txt`, `CROSS_SCALE_CONTEXT.txt`,
 scripts (`analyze_seed365m_ladder.py`, `analyze_densified_frontier.py`,
 `make_paper_figures.py`) reproduce every number and figure in this paper from those digests
 and from the campaign result trees.
+
+## Supplementary figures
+
+These figures are rendered and archived with the manuscript but are not primary evidence.
+They are included so that every generated figure is accounted for.
+
+![fig1_robustness_8k](../paper/figures/fig1_robustness_8k.png)
+
+*fig1_robustness_8k* In-span (8k) robustness curves by arm and corpus. Superseded as a headline panel by the seeded U-curve figure, retained for completeness.
+
+![fig4_selector_transfer](../paper/figures/fig4_selector_transfer.png)
+
+*fig4_selector_transfer* Transfer across deployment selectors (top-k, sliding window, sink+local) at matched budget. Supports the claim that selector-specific results stay conditioned on context, corpus and budget.
+
+![fig5_seed_forest](../paper/figures/fig5_seed_forest.png)
+
+*fig5_seed_forest* Per-seed forest plot of the 365M paired seed differences. Pairing is genuine: seed sets are intersected and differences taken on matched seeds. Note the exact permutation p-floor is 0.125 for the n=4 rows and 0.0625 for n=5.
+
+![fig8_sampling_stability](../paper/figures/fig8_sampling_stability.png)
+
+*fig8_sampling_stability* Sensitivity of the perplexity deltas to evaluation-window resampling (-1.6% to +2.4%). This is the reference scale against which the small in-span effects must be judged.

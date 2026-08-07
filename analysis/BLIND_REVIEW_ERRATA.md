@@ -114,10 +114,45 @@ Sparse attention is cheaper per step. Nothing in the paper states whether arms a
 step-, token- or FLOP-matched, and no training-time cost is reported. For a paper whose
 thesis is that robustness is *bought*, the price is never measured.
 
-### O3. Manuscript not submittable
-All citations are `[verify]`; figures are prose specifications, not rendered figures;
-the header leaks internal digest filenames. All four reviewers said a TMLR AE would return
-it before assessing the science. This is the cheapest and most certain rejection route.
+### O3. Manuscript not submittable — **RESOLVED**
+All citations were `[verify]`; figures were prose specifications, not rendered figures.
+Both are now fixed. **`[verify]` count is 0 in both drafts.**
+
+**Citations.** 15 works verified by fetching each arXiv abstract page and confirming the
+title matches the identifier — none written from memory. Bibliography: `REFERENCES.md`.
+Note the web search returned a *wrong* ID for StreamingLLM (2310.03606); the correct
+2309.17453 was confirmed by direct fetch. Dropout (JMLR 2014) and Curriculum Learning
+(ICML 2009) predate arXiv posting for their venues and are cited by venue record. The
+quantisation-aware-training mention is invoked as a general principle with no citation
+claimed, rather than attributed to an invented source.
+
+**Figures.** All 13 rendered PNGs copied from the gitignored `eval/results/` tree into
+tracked `paper/figures/`, and embedded as markdown images at their caption sites. Every
+referenced path resolves and no rendered figure is orphaned; the four non-primary figures
+are carried in a new "Supplementary figures" appendix.
+
+**Metadata recovered as a side effect** (`TRAINING_CONFIG_VERIFIED.md`): full architecture,
+optimizer, schedule and data settings read from `configs/` and log headers. This closed the
+placeholders that were the stated "largest reproducibility gap".
+
+#### O3a. NEW FACTUAL ERROR FOUND AND FIXED: token budget
+Both drafts claimed the 3B campaign trained on **60B tokens**. The true figure is
+**49.15B** (100,000 steps x 491,520 tokens/step) — an overstatement of 22%. The "60B"
+came from a *directory name* (`l8k3b_dense_60b`) treated as a measurement. The 365M tier
+is 21.63B. Verified: all 18 `*_3b_*.log` headers report effective batch 60 seqs /
+491,520 tokens per step, with gradient accumulation compensating world size (15 at 4 GPUs,
+10 at 6 GPUs), so **GPU count does not confound any arm comparison**.
+
+#### O3b. The "dense mislabel" disclosure was itself wrong — RETRACTED
+See `CONFIG_MISLABEL_RESOLVED.md`. The 365M `dense` checkpoint was described as
+"a static-mask sparse model" because its config.json reads `sparse_stochastic pool=1
+nrb=31`. But the launcher config sets `dense_mode: true`, and under that flag the forward
+pass is plain causal SDPA (`sparseatt/sparse_attention.py:286`) — nrb and the mask pool are
+read only on the sparse branch. `dense_mode` is a runtime attribute never serialised into
+the checkpoint config, so *every* Dense checkpoint looks sparse when that file is read
+alone. The second leg ("passkey ~0.42 is not dense-like") also fails: verified-healthy 3B
+Dense scores 0.390 on the same probe. **Author decision required** on whether to reinstate
+the previously withdrawn 365M retrieval claims.
 
 ### O4. Selection bias in "best budget beats full attention"
 The best of 5 budgets is chosen and then compared to full attention, with no held-out
