@@ -11,7 +11,7 @@ Figure set (see FIGURES dict for the registry):
                           moba/sink_local) at 8k and 30k.
   fig5_seed_forest        365M paired seed-level effect of Mixed vs Dense with 95% CIs.
                           Reports CIs, NOT p-values: with 5 seeds a two-sided exact
-                          sign-flip test has a floor of p = 1/16 = 0.0625.
+                          sign-flip test floors at p = 0.125 (n=4) / 0.0625 (n=5).
   fig6_ruler_floor        RULER retrieval against the needle-removed floor control (8k).
   fig6b_ruler_context     NIAH multi-key across 8k/16k/30k. Deploy budgets are
                           context-specific (8k uses top-k 8/16/32/64; 16k/30k use
@@ -421,7 +421,13 @@ def collect_365m_paired():
 
 
 def fig5_seed_forest(out: Path):
-    """Forest plot of the paired seed-level effect, with the n=5 p-value floor stated."""
+    """Forest plot of the paired seed-level effect, with the p-value floor stated.
+
+    Pairing is genuine: collect_365m_paired() intersects the seed sets and takes
+    per-seed Dense-minus-Mixed differences on matched seeds. This is a different
+    analysis from the 8k/16k ladders, which compare independently trained arms
+    and therefore use an unpaired permutation test.
+    """
     rows = collect_365m_paired()
     if not rows:
         print("  fig5: no 365M seed data, skipped")
@@ -457,10 +463,10 @@ def fig5_seed_forest(out: Path):
         fontsize=11,
     )
     ax.annotate(
-        "With 5 seeds a two-sided exact sign-flip test\n"
-        "has a floor of p = 1/16 = 0.0625, so p < 0.05\n"
-        "is unreachable: we report CIs, not p-values.",
-        xy=(0.985, 0.02), xycoords="axes fraction", ha="right", va="bottom",
+        "Most rows have 4 usable seeds, not 5. A two-sided exact\n"
+        "sign-flip test then floors at p = 2/2^4 = 0.125 (0.0625 at\n"
+        "n=5), so p < 0.05 is unreachable: we report CIs, not p-values.",
+        xy=(0.015, 0.02), xycoords="axes fraction", ha="left", va="bottom",
         fontsize=7.6, color="#444444",
         bbox=dict(boxstyle="round,pad=0.4", fc="#f5f5f5", ec="#cccccc"),
     )
@@ -896,8 +902,13 @@ G2_STYLE = {"dense": ("#1f77b4", "o"), "mixed": ("#d62728", "s")}
 G2_LABEL = {"dense": "Dense (365M)", "mixed": "Mixed (365M)"}
 
 
-def fig10_g2_365m_ucurve(out: Path):
-    """365M out-of-span U-curve with the Dense anchor (G2).
+def fig10b_g2_365m_ucurve(out: Path):
+    """APPENDIX. 365M out-of-span U-curve with the Dense anchor (G2).
+
+    Superseded as the headline U-curve figure by analysis/fig_ucurve_seeded.py
+    (fig10), which covers 5 training seeds rather than 1, all three arms rather
+    than two, all three corpora rather than two, and carries the matched in-span
+    control. This n=1 30k view is retained only as a secondary context point.
 
     Plotted as ratio to each arm's OWN full-attention score, so the two arms are
     compared on curve *shape* rather than absolute perplexity. Values below 1.0
@@ -956,7 +967,7 @@ def fig10_g2_365m_ucurve(out: Path):
     )
     fig.tight_layout()
     fig.subplots_adjust(top=0.85)
-    finish(fig, axes, out, "fig10_g2_365m_ucurve")
+    finish(fig, axes, out, "fig10b_g2_365m_ucurve")
 
 
 # ---------------------------------------------------------------------- fig 11
@@ -1102,7 +1113,7 @@ FIGURES = {
     "fig7": fig7_efficiency,
     "fig8": fig8_sampling_stability,
     "fig9": fig9_passkey,
-    "fig10": fig10_g2_365m_ucurve,
+    "fig10b": fig10b_g2_365m_ucurve,
     "fig11": fig11_cost_quality,
 }
 

@@ -171,4 +171,4 @@ def main(outpath):
 
 if __name__ == "__main__":
     import sys
-    main(sys.argv[1] if len(sys.argv) > 1 else "fig_ucurve_seeded.png")
+    main(sys.argv[1] if len(sys.argv) > 1 else "fig10_ucurve_seeded.png")
