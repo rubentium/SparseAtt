@@ -48,7 +48,7 @@ cell survives Bonferroni, because correcting 15 marginals demands α=0.0033 whil
 n=5 permutation floor is 0.0079 — significance is arithmetically unreachable there at any
 effect size. But the paper's claim is one *interaction* per corpus, not fifteen marginals.
 Tested directly as a difference-in-differences over whole training runs, **all 6 corpus x
-span cells survive Bonferroni** (p=0.0079, α=0.0167), each at perfect arm separation. Seed coverage is per tier (365M n=5, 1.2B anneal
+span cells survive Bonferroni** (p=0.0079, α=0.00833), each at perfect arm separation. Seed coverage is per tier (365M n=5, 1.2B anneal
 n=2, 3B n=1, controls n=1).
 
 
@@ -185,8 +185,9 @@ each arm pair and span there are 3 corpora × 5 budgets = 15 tests, so Bonferron
 can reach familywise significance at this sample size regardless of effect size; these
 p-values are therefore descriptive only, and we report them uncorrected and labelled as such.
 (ii) *The interaction*, which is what the paper actually claims: whether the Mixed-minus-Dense
-gap differs between tight and full budgets. That is one test per corpus, so the family is 3
-and α=0.0167, which sits **above** the floor. We define
+gap differs between tight and full budgets. That is one test per corpus per span, so the
+family is 6 (3 corpora x 2 spans)
+and α=0.00833, which sits **above** the floor. We define
 C = [log(mixed_tight) - log(dense_tight)] - [log(mixed_full) - log(dense_full)],
 with C<0 indicating crossover, and compute an exact unpaired permutation over the 10 whole
 training runs assigned to arms of 5 (permuting whole runs, not cells, preserves within-run
@@ -333,7 +334,7 @@ span, k=128 vs k=8 out of span) fixed in advance by the ladder design, with no a
 anywhere in the statistic. See `SELECTION_BIAS.md`.
 
 **How we argue for it.** The crossover is significant under correction when tested as the
-interaction it is. All six corpus × span cells reach p=0.0079 against α=0.0167:
+interaction it is. All six corpus × span cells reach p=0.0079 against α=0.00833:
 
 | span | arXiv | FineWeb | PG19 |
 |---|---|---|---|
@@ -343,9 +344,9 @@ interaction it is. All six corpus × span cells reach p=0.0079 against α=0.0167
 Every cell is at 2/252 permutations, i.e. **perfect separation**: each Dense run's statistic
 lies below every Mixed run's. Two honesty constraints. First, 0.0079 is the exact-test
 *floor*, not a small p-value; it means maximal separation at n=5, and it cannot shrink
-without more seeds. Second, the three corpora are evaluation domains, not independent
-training replicates, so the effective family is smaller than 3 and the correction is
-correspondingly mild. The supporting **consistency** evidence is unchanged: the sign flip
+without more seeds. Second, we take the conservative family: all 6 corpus x span cells,
+giving α=0.00833, which p=0.007937 clears by only ~4.8%. We make no appeal to corpus
+correlation to shrink the family, since Bonferroni does not require independence. The supporting **consistency** evidence is unchanged: the sign flip
 occurs in 3/3 corpora in span and 2/3 out of span; the ordering is monotone in budget in 5/6
 corpus × span combinations; and the argmin structure of §5.2 replicates with zero seed
 variance. We state the result as: **at 365M, sparse-attention pretraining improves
@@ -855,7 +856,7 @@ We list these as a checklist, since several are disqualifying for specific claim
    paired sign test it is 0.0625. For the 15 *per-budget marginals* the Bonferroni threshold
    (α=0.0033) lies below the p-floor, so no marginal cell can survive correction and we do
    not claim any does. The paper's central claim is instead the *interaction*, one test per
-   corpus, where α=0.0167 lies above the floor and all 6 corpus × span cells survive at
+   corpus, where α=0.00833 lies above the floor and all 6 corpus × span cells survive at
    p=0.0079. The residual caveat is that 0.0079 is the floor itself: it certifies perfect
    separation at n=5, not a small p-value, and the corpora are correlated evaluation
    domains rather than independent replicates.
