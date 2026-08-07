@@ -2,7 +2,7 @@
 
 ## Abstract
 
-Sparse attention is usually evaluated as an inference-time approximation: reduce the attended key-value blocks and measure how much quality is lost. We instead ask how the *training attention distribution* changes the quality curve over deployment budgets. We compare dense training, mixed sparse-attention training, and mixed training followed by a dense final 20% (M→D20) at 365M, 1.2B, and 3B parameters. The primary result is a five-seed budget crossover that appears both at the 8k training length and under 16k extrapolation. In span, Mixed is worse than Dense at full attention by 3.49%, 1.72%, and 1.80% on arXiv, FineWeb, and PG19, but better at top-k 4 by 7.04%, 2.39%, and 4.41%; all three differences pass through approximately zero at k=16. Out of span, the same three-corpus sign change occurs between k=32 and k=16, reaching gains of 10.14%, 4.21%, and 6.59% at k=8. Exact unpaired permutation p-values reach their floor of .0079, but no cell can survive Bonferroni correction over 15 tests because the corrected threshold is .0033. The evidence is therefore the repeated sign structure across corpora and seeds, not corrected per-cell significance.
+Sparse attention is usually evaluated as an inference-time approximation: reduce the attended key-value blocks and measure how much quality is lost. We instead ask how the *training attention distribution* changes the quality curve over deployment budgets. We compare dense training, mixed sparse-attention training, and mixed training followed by a dense final 20% (M→D20) at 365M, 1.2B, and 3B parameters. The primary result is a five-seed budget crossover that appears both at the 8k training length and under 16k extrapolation. In span, Mixed is worse than Dense at full attention by 3.49%, 1.72%, and 1.80% on arXiv, FineWeb, and PG19, but better at top-k 4 by 7.04%, 2.39%, and 4.41%; all three differences pass through approximately zero at k=16. Out of span, the same three-corpus sign change occurs between k=32 and k=16, reaching gains of 10.14%, 4.21%, and 6.59% at k=8. Exact unpaired permutation p-values reach their floor of .0079. No *per-budget marginal* survives Bonferroni over 15 tests, whose corrected threshold of .0033 lies below that floor and is therefore unreachable at any effect size. The claim of this paper is however a single *interaction* per corpus, not fifteen marginals: tested as a difference-in-differences over whole training runs, all six corpus-by-span cells survive Bonferroni at p=.0079 against alpha=.0167, each with perfect separation between arms.
 
 A matched within-tier control separates this crossover from the visually striking interior optimum. The 8k and 16k campaigns use the same 365M checkpoints, five seeds, 128-token blocks, and 393,168 evaluated tokens per corpus. The best-budget improvement over each arm’s own full-attention point is only 0–0.55% in span but 3.93–8.76% at 16k. Dense has no reliable in-span interior optimum, while Mixed has a small, seed-invariant one. Thus the *magnitude* of the basin is a length-extrapolation effect; the crossover and the existence of a small Mixed optimum are properties of the training scheme.
 
@@ -112,7 +112,7 @@ Retrieval uses exact match and token accuracy over needle depth. RULER multi-key
 
 The primary seeded ladder has five independent training seeds (42–46) for Dense, Mixed, and M→D20. Seeds share labels across arms but are independent training runs; we therefore do not assume pairing. For each corpus and budget, we use an exact two-sided unpaired permutation test on the difference of means. Pooling five observations from each arm gives \(\binom{10}{5}=252\) relabelings and a minimum attainable two-sided p-value of 2/252=0.0079.
 
-There are 15 Mixed-versus-Dense tests per context: three corpora times five budgets. Reported p-values are uncorrected. Bonferroni correction over the 15 tests gives \(\alpha=.0033\), below the exact-test floor of .0079. No cell can reach familywise significance at n=5 per arm. We therefore use p-values only to describe finite-sample separation and base the main inference on replicated structure: the sign transition occurs in all three corpora, and budget minima recur across all five seeds. Corpora are evaluation domains, not independent training replicates.
+Two families must be kept apart. The *per-budget marginals* number 15 per context (three corpora times five budgets); Bonferroni gives \(\alpha=.0033\), below the exact-test floor of .0079, so no marginal cell can reach familywise significance at n=5 per arm at any effect size. Those p-values are reported uncorrected and used only to describe finite-sample separation. The *interaction* is one test per corpus, so the family is three and \(\alpha=.0167\) sits above the floor. We define \(C=[\log \text{mixed}_{\text{tight}}-\log \text{dense}_{\text{tight}}]-[\log \text{mixed}_{\text{full}}-\log \text{dense}_{\text{full}}]\) and permute the ten whole training runs into arms of five, which preserves within-run correlation across budgets. This is both a reduction in the number of tests and a harder test than the marginals, and the log scale makes \(C\) invariant to each arm's absolute perplexity level. Corpora remain evaluation domains, not independent training replicates, so the effective family is smaller than three.
 
 Curve shape is evaluated separately from arm ordering. For every seed and arm–corpus pair at 8k and 16k, we compute the minimizing k and each arm’s best-budget improvement over its own full-attention point. The campaigns use identical checkpoints, seeds, block size, and total evaluated-token count; only evaluation span changes. The 45 curves per context are not treated as independent training experiments: the inferential unit for arm comparisons remains the five seeds per arm.
 
@@ -188,7 +188,7 @@ The 16k ladder replicates the structure under extrapolation.
 
 Here Mixed-minus-Dense is positive at k=32 and negative by k=16 in all three corpora. FineWeb’s full-attention endpoint is the one loose-budget exception, but its k=64 and k=32 differences are positive before the tight-budget reversal. The in-span and out-of-span grids differ in absolute k but align in retained fraction: both cross near one-quarter to one-eighth of blocks.
 
-No individual cell is familywise significant. Each context contains 15 comparisons, so Bonferroni requires p<.0033, while the exact n=5-versus-n=5 test cannot produce p below .0079. The raw p-values show that the endpoint separation is large relative to seed variation, but the inferential case rests on structure: the direction changes in all three corpora at both contexts, and the tightest point favors Mixed in 6/6 context–corpus comparisons. “Mixed beats Dense” remains false as a blanket statement; sparse exposure trades loose-budget quality for constrained-deployment robustness.
+No individual *marginal* cell is familywise significant: each context contains 15 comparisons, so Bonferroni requires p<.0033, while the exact n=5-versus-n=5 test cannot produce p below .0079. The interaction test does survive, in all six corpus-by-span cells at p=.0079 against alpha=.0167, every one at perfect arm separation. The raw p-values show that the endpoint separation is large relative to seed variation, but the inferential case rests on structure: the direction changes in all three corpora at both contexts, and the tightest point favors Mixed in 6/6 context–corpus comparisons. “Mixed beats Dense” remains false as a blanket statement; sparse exposure trades loose-budget quality for constrained-deployment robustness.
 
 ### 5.2 Curve shape: extrapolation controls magnitude, not all existence
 
@@ -292,6 +292,25 @@ One way to quantify the value of training is the perplexity paid per percentage 
 The broader 3B selector grid supports the same matched-budget direction in span: across 42 sparsified 8k selector–corpus cells, Mixed beats Dense in 38, with median delta −3.3% and best cell −19.8%. At 30k, after restoring previously omitted PG19 cells, Mixed wins 17/30 cells, with median −0.42% and best −17.84%. These context rows must not be combined: their corpus coverage, selector sets, and budget grids differ.
 
 **Figure 7 (existing registry):** throughput versus realized density at 8k, 16k, and 30k using the clean serial measurements. The three arm curves should overlap; annotations should state the 0.499% maximum spread and the context-dependent speedup ceilings. This is a deliberate null result and must not be captioned with the discarded contended measurements.
+
+**Training cost, and the sense in which robustness is "bought".** Arms are matched on every
+axis we can measure. Each 3B arm runs exactly 100,000 optimizer steps at exactly 491,520
+tokens per step (effective batch 60 sequences, held constant across GPU counts by adjusting
+gradient accumulation), for 49.15B tokens each. Measured training wall-clock:
+
+| arm | ms/step | GPU-hours | vs Dense |
+|---|---|---|---|
+| Dense | 4432.4 | 738.7 | — |
+| Mixed | 4334.5 | 722.4 | **-2.21%** |
+| M2D20 | 4355.2 | 725.9 | **-1.74%** |
+
+Mixed therefore obtains its tight-budget robustness on **2.21% less** training wall-clock than
+Dense, at identical steps and tokens. The robustness is not purchased with extra compute. The
+price is paid in a different currency: 0.023 nats of in-distribution validation loss (Mixed
+2.3086 vs Dense 2.2856). Details in `COMPUTE_MATCHING.md`; these are wall-clock measurements
+on shared nodes, not analytic FLOP counts.
+
+
 
 ![fig7_efficiency](../paper/figures/fig7_efficiency.png)
 
@@ -423,7 +442,20 @@ For TMLR, careful characterization and boundary conditions are a reasonable cont
 
 **Replication is tier-specific.** Only the 365M principal comparison has n=5. The 1.2B M→D arms have n=2, 3B has n=1, and Fixed/Resampled and D→M controls have n=1. Evaluation cells sharing a checkpoint are not independent experiments.
 
-**Per-cell familywise significance is unavailable.** Each context has 15 exact tests. Bonferroni requires p<.0033, but the n=5-versus-n=5 permutation floor is .0079, so no cell can survive. The crossover claim rests on its repeated sign transition across three corpora and two contexts, not on corrected individual p-values.
+**Selection bias, and what it does and does not touch.** The in-span control reports each
+arm's best budget against its own full attention, which is a genuine argmin over five
+correlated budgets. Those effects (0.18-0.55%) are smaller than the measured sensitivity of
+the deltas to evaluation-window resampling (-1.6% to +2.4%), so we do not defend them as
+effect sizes. Two things selection cannot manufacture: the argmin *location* is seed-stable
+(zero seed variance for Mixed on arXiv and PG19; Dense sits at full attention in 5/5 seeds on
+FineWeb and PG19, 4/5 on arXiv), and the order-of-magnitude gap between in-span (0.18-0.55%)
+and out-of-span (3.9-8.8%) effects is selection-invariant because both sides were computed by
+the identical procedure. Crucially, **the headline crossover result is not exposed to this
+objection at all**: the interaction test contrasts hardcoded ladder endpoints (k=64 vs k=4 in
+span, k=128 vs k=8 out of span) fixed in advance by the ladder design, with no argmin
+anywhere in the statistic. See `SELECTION_BIAS.md`.
+
+**Marginal per-cell familywise significance is unavailable, but the interaction is significant.** Each context has 15 exact marginal tests; Bonferroni requires p<.0033 while the permutation floor is .0079, so no marginal cell can survive. Tested as the interaction the paper actually claims, one difference-in-differences per corpus, all six corpus-by-span cells survive at p=.0079 against alpha=.0167. The residual caveats are that .0079 is the floor itself, certifying perfect separation at n=5 rather than a small p-value, and that the three corpora are correlated evaluation domains.
 
 **Architecture and training metadata have been recovered from the primary configuration files and training-log headers** (`TRAINING_CONFIG_VERIFIED.md`). Two items remain open: the exact tokenizer revision hash, which the configs do not pin, and the 1.2B tier token budget. Recovering these records also corrected a factual error: the 3B token budget is 49.15B, not the 60B previously stated, which had been read off a checkpoint directory name.
 

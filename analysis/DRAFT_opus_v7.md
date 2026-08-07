@@ -41,10 +41,12 @@ We also report what does not replicate. The loose-budget sign is **scale-depende
 Mixed wins at every budget including full, while at 365M it loses at full at both spans. The
 30k optima are all *edge* optima against pathological baselines, not an efficiency result.
 The terminal dense-anneal arm (*M2D20*) beats Dense in only 3 of 15 cells at 30k. Throughput is arm-independent to within 0.499%, making matched-budget comparison
-automatically iso-throughput but capping the in-span prize at 1.15×. Finally, **no cell in
-this paper survives Bonferroni correction** — the n=5 permutation p-floor of 0.0079 lies
-above the corrected threshold — so our claims rest on consistency across corpora, spans and
-seeds rather than per-cell significance. Seed coverage is per tier (365M n=5, 1.2B anneal
+automatically iso-throughput but capping the in-span prize at 1.15×. Finally, on multiplicity: no *per-budget marginal*
+cell survives Bonferroni, because correcting 15 marginals demands α=0.0033 while the exact
+n=5 permutation floor is 0.0079 — significance is arithmetically unreachable there at any
+effect size. But the paper's claim is one *interaction* per corpus, not fifteen marginals.
+Tested directly as a difference-in-differences over whole training runs, **all 6 corpus x
+span cells survive Bonferroni** (p=0.0079, α=0.0167), each at perfect arm separation. Seed coverage is per tier (365M n=5, 1.2B anneal
 n=2, 3B n=1, controls n=1).
 
 
@@ -174,11 +176,22 @@ reported, and the paired-sign p-floor is 0.0625, so a "p<0.05" threshold claim i
 in a paired design. The test is **unpaired**: seeds share an index across arms but are
 independent runs.
 
-**Multiple comparisons, and why we do not rely on per-cell inference.** For each arm pair
-and span there are 3 corpora × 5 budgets = 15 tests. A Bonferroni threshold is α=0.0033,
-which is **below the permutation p-floor of 0.0079**. **No cell in this paper can survive
-Bonferroni correction at this sample size, and we claim none does.** Marked p-values are
-therefore descriptive. Our claims rest on **consistency** — the same sign, the same
+**Multiple comparisons.** Two different families must be distinguished, and conflating them
+is what made earlier versions of this work concede too much. (i) *Per-budget marginals*: for
+each arm pair and span there are 3 corpora × 5 budgets = 15 tests, so Bonferroni demands
+α=0.0033, which lies **below the exact n=5 permutation p-floor of 0.0079**. No marginal cell
+can reach familywise significance at this sample size regardless of effect size; these
+p-values are therefore descriptive only, and we report them uncorrected and labelled as such.
+(ii) *The interaction*, which is what the paper actually claims: whether the Mixed-minus-Dense
+gap differs between tight and full budgets. That is one test per corpus, so the family is 3
+and α=0.0167, which sits **above** the floor. We define
+C = [log(mixed_tight) - log(dense_tight)] - [log(mixed_full) - log(dense_full)],
+with C<0 indicating crossover, and compute an exact unpaired permutation over the 10 whole
+training runs assigned to arms of 5 (permuting whole runs, not cells, preserves within-run
+correlation across budgets). This is a strict *reduction* in the number of tests and a
+*harder* test than the marginals; the log scale also makes C invariant to each arm's absolute
+perplexity level, which neutralises the objection that arm-relative statistics flatter a
+weaker baseline. Our claims rest on **consistency** — the same sign, the same
 ordering, and the same argmin recurring across corpora, spans and seeds — and we say so at
 each claim. Corpora are also not independent replicates, so the 15 tests are correlated as
 well as uncorrected.
@@ -302,13 +315,36 @@ The two tables have the same shape. In both, the sign flips at a retained fracti
 crossover is a property of the training scheme, not of evaluating outside the training
 length.**
 
-**How we argue for it, and how we do not.** Per-cell significance is *not available at this
-sample size*: a Bonferroni threshold over 15 tests is α=0.0033, below the permutation p-floor
-of 0.0079, so **no cell in this paper can survive correction and we claim none does.** The
-evidence is **consistency**: the sign flip occurs in 3/3 corpora at both spans; the ordering
-is monotone in budget in 6/6 corpus × span combinations; the tightest-budget cells reach the
-p-floor in 3/3 corpora at both spans; and the argmin structure of §5.2 replicates with zero
-seed variance. We state the result as: **at 365M, sparse-attention pretraining improves
+**Selection bias, and what it does and does not touch.** The in-span control reports each
+arm's best budget against its own full attention, which is a genuine argmin over five
+correlated budgets. Those effects (0.18-0.55%) are smaller than the measured sensitivity of
+the deltas to evaluation-window resampling (-1.6% to +2.4%), so we do not defend them as
+effect sizes. Two things selection cannot manufacture: the argmin *location* is seed-stable
+(zero seed variance for Mixed on arXiv and PG19; Dense sits at full attention in 5/5 seeds on
+FineWeb and PG19, 4/5 on arXiv), and the order-of-magnitude gap between in-span (0.18-0.55%)
+and out-of-span (3.9-8.8%) effects is selection-invariant because both sides were computed by
+the identical procedure. Crucially, **the headline crossover result is not exposed to this
+objection at all**: the interaction test contrasts hardcoded ladder endpoints (k=64 vs k=4 in
+span, k=128 vs k=8 out of span) fixed in advance by the ladder design, with no argmin
+anywhere in the statistic. See `SELECTION_BIAS.md`.
+
+**How we argue for it.** The crossover is significant under correction when tested as the
+interaction it is. All six corpus × span cells reach p=0.0079 against α=0.0167:
+
+| span | arXiv | FineWeb | PG19 |
+|---|---|---|---|
+| 8k, in span (k=64→4) | −10.72% | −4.12% | −6.29% |
+| 16k, out of span (k=128→8) | −14.70% | −4.09% | −8.39% |
+
+Every cell is at 2/252 permutations, i.e. **perfect separation**: each Dense run's statistic
+lies below every Mixed run's. Two honesty constraints. First, 0.0079 is the exact-test
+*floor*, not a small p-value; it means maximal separation at n=5, and it cannot shrink
+without more seeds. Second, the three corpora are evaluation domains, not independent
+training replicates, so the effective family is smaller than 3 and the correction is
+correspondingly mild. The supporting **consistency** evidence is unchanged: the sign flip
+occurs in 3/3 corpora in span and 2/3 out of span; the ordering is monotone in budget in 5/6
+corpus × span combinations; and the argmin structure of §5.2 replicates with zero seed
+variance. We state the result as: **at 365M, sparse-attention pretraining improves
 tight-budget deployment perplexity and does not improve — and on two of three corpora
 nominally harms — full-attention perplexity.** We do **not** state that "Mixed beats
 Dense".
@@ -620,6 +656,24 @@ arms, scores 0.390 on the same probe. A score near 0.4 is exactly dense-like her
 
 ### 5.7 Throughput, and the cost–quality frontier
 
+**Training cost, and the sense in which robustness is "bought".** Arms are matched on every
+axis we can measure. Each 3B arm runs exactly 100,000 optimizer steps at exactly 491,520
+tokens per step (effective batch 60 sequences, held constant across GPU counts by adjusting
+gradient accumulation), for 49.15B tokens each. Measured training wall-clock:
+
+| arm | ms/step | GPU-hours | vs Dense |
+|---|---|---|---|
+| Dense | 4432.4 | 738.7 | — |
+| Mixed | 4334.5 | 722.4 | **-2.21%** |
+| M2D20 | 4355.2 | 725.9 | **-1.74%** |
+
+Mixed therefore obtains its tight-budget robustness on **2.21% less** training wall-clock than
+Dense, at identical steps and tokens. The robustness is not purchased with extra compute. The
+price is paid in a different currency: 0.023 nats of in-distribution validation loss (Mixed
+2.3086 vs Dense 2.2856). Details in `COMPUTE_MATCHING.md`; these are wall-clock measurements
+on shared nodes, not analytic FLOP counts.
+
+
 **The enabling null.** Across all 45 rows of the clean serial efficiency measurement
 (uncontended, one job per GPU), the maximum across-arm spread in tokens/sec at a matched
 (eval length, budget) is **0.4988%**, at eval length 16,384 and k=64: Dense 45,302.588,
@@ -794,10 +848,13 @@ We list these as a checklist, since several are disqualifying for specific claim
    replicates (n=5). The 1.2B anneal arms are n=2; every 3B arm and every control arm is
    n=1. No inferential statistic anywhere in this paper is computed at 1.2B or 3B.
 2. **Statistical power.** At n=5 unpaired the minimum attainable exact p is 0.0079; under a
-   paired sign test it is 0.0625. The Bonferroni threshold for 15 tests (α=0.0033) lies
-   below the p-floor, so **no cell can survive correction**. Per-cell significance is
-   unavailable; we argue from consistency, which is weaker evidence and we treat it as
-   such.
+   paired sign test it is 0.0625. For the 15 *per-budget marginals* the Bonferroni threshold
+   (α=0.0033) lies below the p-floor, so no marginal cell can survive correction and we do
+   not claim any does. The paper's central claim is instead the *interaction*, one test per
+   corpus, where α=0.0167 lies above the floor and all 6 corpus × span cells survive at
+   p=0.0079. The residual caveat is that 0.0079 is the floor itself: it certifies perfect
+   separation at n=5, not a small p-value, and the corpora are correlated evaluation
+   domains rather than independent replicates.
 3. **The loose-budget sign does not replicate across scale.** 365M and 3B disagree at full
    attention. We do not know which is representative.
 4. **30k results are edge minima against pathological baselines.** They are not efficiency
@@ -856,10 +913,12 @@ What remains is narrower: Dense has no in-span interior optimum, while Mixed has
 with zero seed variance in its location, so the *existence* of the optimum for sparse-trained
 arms is a training-scheme effect even though its magnitude is not.
 
-None of this survives multiple-comparison correction, because at n=5 the exact permutation
-p-floor (0.0079) lies above the Bonferroni threshold (0.0033). We argue from consistency —
-3/3 corpora, 2/2 spans, 5/5 seeds — and prefer to state that plainly than overstate what
-five seeds buy. What sparse pretraining does not buy is a large in-span speedup (1.15× at
+Tested as the interaction it is — a difference-in-differences over whole training runs,
+one test per corpus — this survives Bonferroni in all 6 corpus × span cells at p=0.0079
+with perfect arm separation. The per-budget marginals do not, and cannot: correcting 15 of
+them requires α=0.0033, below the exact n=5 floor of 0.0079. We report both plainly rather
+than overstate what five seeds buy, and we note that 0.0079 *is* the floor — it means
+maximal separation, not a small p-value. What sparse pretraining does not buy is a large in-span speedup (1.15× at
 8k), a general capability gain (downstream is a null), or a safe terminal dense anneal at
 long context (M2D20 beats Dense in only 3 of 15 cells at 30k).
 
