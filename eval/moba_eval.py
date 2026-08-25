@@ -6,14 +6,10 @@ from __future__ import annotations
 import argparse
 import math
 import random
-import sys
 import time
 from pathlib import Path
 
 import torch
-
-FORK = Path("/mloscratch/homes/navasard/sparse/SparseAtt-baselines")
-sys.path.insert(0, str(FORK))
 
 from eval.checkpoint import parse_dtype, resolve_device
 from eval.sparse_eval import _load_weights, build_packed_windows

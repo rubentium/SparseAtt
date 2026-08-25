@@ -1,0 +1,70 @@
+{
+  "model": {
+    "path": "/mloscratch/homes/navasard/qwen3_06b_base",
+    "dtype": "bfloat16",
+    "init_from_scratch": true,
+    "hidden_size": 768,
+    "intermediate_size": 3072,
+    "num_hidden_layers": 28,
+    "num_attention_heads": 6,
+    "num_key_value_heads": 2
+  },
+  "data": {
+    "train_path": "/mloscratch/homes/navasard/data/fineweb_large/tokenized",
+    "val_path": null,
+    "max_seq_length": 8192,
+    "num_workers": 8
+  },
+  "training": {
+    "output_dir": "/mloscratch/homes/navasard/sparse/checkpoints/l8k365m_resampled_nrb35_seed47",
+    "resume_from_checkpoint": null,
+    "force_new_run": false,
+    "num_epochs": 1,
+    "max_steps": 44000,
+    "per_device_batch_size": 2,
+    "gradient_accumulation_steps": 10,
+    "learning_rate": 0.0005,
+    "weight_decay": 0.01,
+    "warmup_steps": 750,
+    "lr_scheduler": "cosine",
+    "max_grad_norm": 1.0,
+    "save_steps": 1000,
+    "eval_steps": 250,
+    "eval_batches": 50,
+    "logging_steps": 10,
+    "seed": 47,
+    "verbose": true,
+    "checkpoint_activations": false
+  },
+  "distributed": {
+    "strategy": "ddp",
+    "mixed_precision": "bf16"
+  },
+  "wandb": {
+    "enabled": true,
+    "project": "stochastic_sparsity",
+    "name": "P1 365m resampled 8k nrb35 seed47",
+    "tags": [
+      "p1",
+      "structured-control",
+      "qwen3",
+      "365m",
+      "8k",
+      "resampled",
+      "nrb35",
+      "seed47"
+    ]
+  },
+  "attention": {
+    "type": "sparse_stochastic",
+    "dense_mode": false,
+    "sparse_block_size": 128,
+    "sparse_num_random_blocks": 35,
+    "sparse_mask_pool_size": 10000,
+    "sparse_val_dense_compare": false,
+    "dense_step_intervals": null,
+    "sparse_layer_indices": null,
+    "sparse_mask_cache_dir": "/mloscratch/homes/navasard/sparse/mask_cache_8k_resampled_nrb35_s0",
+    "sparse_mask_seed": 0
+  }
+}

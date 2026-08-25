@@ -92,6 +92,7 @@ class TrainConfig:
     num_hidden_layers: Optional[int] = None
     head_dim: Optional[int] = None
     attention_dropout: Optional[float] = None
+    rope_train_position_scale_set: Optional[List[float]] = None
 
     # Attention mode
     attention_type: str = "dense"
@@ -125,6 +126,9 @@ class TrainConfig:
             config.num_hidden_layers = data["model"].get("num_hidden_layers", config.num_hidden_layers)
             config.head_dim = data["model"].get("head_dim", config.head_dim)
             config.attention_dropout = data["model"].get("attention_dropout", config.attention_dropout)
+            config.rope_train_position_scale_set = data["model"].get(
+                "rope_train_position_scale_set", config.rope_train_position_scale_set
+            )
         
         if "data" in data:
             config.train_path = data["data"].get("train_path", config.train_path)
@@ -746,20 +750,36 @@ def load_checkpoint(checkpoint_path: str, model, optimizer, scheduler, device, r
     training_state = torch.load(training_state_path, map_location=device)
     optimizer.load_state_dict(training_state["optimizer"])
     scheduler.load_state_dict(training_state["scheduler"])
-    # Override both optimizer and scheduler LR state with the current config so
-    # changing `learning_rate` in the JSON actually takes effect on resume.
+    # Override both optimizer and scheduler LR state only when the configured
+    # schedule base really changed.  For an exact resume, the config contains
+    # the original peak LR while the checkpoint optimizer contains the current
+    # (scheduled) LR.  Unconditionally assigning the peak LR here would create
+    # a one-step spike before scheduler.step() restores the schedule.
     if config is not None:
         new_lr = config.learning_rate
-        optimizer.defaults["lr"] = new_lr
-        for pg in optimizer.param_groups:
-            pg["lr"] = new_lr
-            pg["initial_lr"] = new_lr
-        if hasattr(scheduler, "base_lrs"):
-            scheduler.base_lrs = [new_lr for _ in scheduler.base_lrs]
-        if hasattr(scheduler, "_last_lr"):
-            scheduler._last_lr = [new_lr for _ in scheduler._last_lr]
-        if is_main_process(rank):
-            print(f"Overriding checkpoint LR with config LR: {new_lr}")
+        checkpoint_base_lrs = list(getattr(scheduler, "base_lrs", []))
+        same_schedule_base = bool(checkpoint_base_lrs) and all(
+            math.isclose(base_lr, new_lr, rel_tol=1e-12, abs_tol=0.0)
+            for base_lr in checkpoint_base_lrs
+        )
+        if same_schedule_base:
+            if is_main_process(rank):
+                current_lrs = [pg["lr"] for pg in optimizer.param_groups]
+                print(
+                    "Preserving checkpoint LR state for exact resume: "
+                    f"current={current_lrs}, schedule_base={checkpoint_base_lrs}"
+                )
+        else:
+            optimizer.defaults["lr"] = new_lr
+            for pg in optimizer.param_groups:
+                pg["lr"] = new_lr
+                pg["initial_lr"] = new_lr
+            if hasattr(scheduler, "base_lrs"):
+                scheduler.base_lrs = [new_lr for _ in scheduler.base_lrs]
+            if hasattr(scheduler, "_last_lr"):
+                scheduler._last_lr = [new_lr for _ in scheduler._last_lr]
+            if is_main_process(rank):
+                print(f"Overriding checkpoint LR with config LR: {new_lr}")
     step = training_state["step"]
     resume_epoch = training_state.get("epoch", 0)
     resume_micro_step = training_state.get("micro_step", 0)
@@ -845,10 +865,19 @@ def find_latest_checkpoint(output_dir: str) -> Optional[str]:
     output_path = Path(output_dir)
     if not output_path.exists():
         return None
+    required_files = ("model.pt", "training_state.pt", "config.json")
     run_dirs = sorted(output_path.glob("run_*"), reverse=True)  # newest name first
     for run_dir in run_dirs:
         checkpoints = sorted(
-            run_dir.glob("checkpoint-*"),
+            (
+                checkpoint
+                for checkpoint in run_dir.glob("checkpoint-*")
+                if all(
+                    (checkpoint / filename).is_file()
+                    and (checkpoint / filename).stat().st_size > 0
+                    for filename in required_files
+                )
+            ),
             key=lambda p: int(p.name.split("-")[-1]),
             reverse=True,
         )
@@ -954,6 +983,7 @@ def train(config: TrainConfig):
         "hidden_size", "intermediate_size", "num_attention_heads",
         "num_key_value_heads", "num_hidden_layers", "head_dim",
         "attention_dropout",
+        "rope_train_position_scale_set",
     ]
     for key in arch_override_keys:
         val = getattr(config, key, None)
@@ -1021,6 +1051,7 @@ def train(config: TrainConfig):
         print(f"  intermediate_size: {model.config.intermediate_size}")
         print(f"  max_position_embeddings: {model.config.max_position_embeddings}")
         print(f"  rope_theta: {model.config.rope_theta}")
+        print(f"  rope_train_position_scale_set: {model.config.rope_train_position_scale_set}")
         print(f"  attention_type: {model.config.attention_type}")
         if model.config.attention_type == "sparse_stochastic":
             print(f"  sparse_block_size: {model.config.sparse_block_size}")

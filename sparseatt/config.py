@@ -24,6 +24,11 @@ class Qwen3Config:
     tie_word_embeddings: bool = True
     rope_theta: float = 1000000.0
     rope_scaling: Optional[dict] = None
+    # Training-only RoPE position scales. When non-empty, every attention layer
+    # independently samples one scale per forward pass. Evaluation always uses
+    # the standard scale 1.0. This provides a dense positional-augmentation
+    # control without deleting attention links.
+    rope_train_position_scale_set: Optional[List[float]] = None
     attention_bias: bool = False
     attention_dropout: float = 0.0
     bos_token_id: int = 151643

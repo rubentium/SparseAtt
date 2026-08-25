@@ -13,7 +13,7 @@ Reuses eval.sparse_eval.load_model_for_deploy + eval.passkey_eval.score_batch so
 sparse-deploy path is identical to passkey/PPL. One instance per GPU per (task).
 """
 from __future__ import annotations
-import argparse, random, sys
+import argparse, math, random, sys
 from pathlib import Path
 import torch
 
@@ -137,10 +137,18 @@ def main():
     ap.add_argument("--batch-size", type=int, default=8)
     ap.add_argument("--device", default=None)
     ap.add_argument("--dtype", default="bf16")
+    ap.add_argument(
+        "--attention-temperature",
+        type=float,
+        default=1.0,
+        help="Evaluation-only softmax temperature: scales q_norm gains by 1/tau.",
+    )
     ap.add_argument("--tsv-output", required=True)
     ap.add_argument("--context-mode", default="normal", choices=["normal", "no_needle"],
                     help="no_needle replaces evidence spans with filler: retrieval floor control.")
     args = ap.parse_args()
+    if not math.isfinite(args.attention_temperature) or args.attention_temperature <= 0:
+        raise ValueError("--attention-temperature must be finite and > 0")
 
     device = resolve_device(args.device); dtype = parse_dtype(args.dtype)
     tok = load_tokenizer(args.tokenizer_path); rng = random.Random(args.example_seed)
@@ -170,6 +178,21 @@ def main():
             block_size=args.block_size, pattern="random", force_sparse_layers="all",
             mask_pool_size=args.mask_pool_size, mask_seed=args.mask_seed, h2o_recent=32,
             device=device, dtype=dtype, share_masks=args.share_masks)
+        if args.attention_temperature != 1.0:
+            with torch.no_grad():
+                for layer in model.model.layers:
+                    attn = layer.self_attn
+                    if not hasattr(attn, "q_norm"):
+                        raise TypeError(
+                            "Temperature calibration requires q_norm attention layers, "
+                            f"got {type(attn).__name__}"
+                        )
+                    attn.q_norm.weight.div_(args.attention_temperature)
+            print(
+                f"[{args.label}/{args.task}] attention_temperature="
+                f"{args.attention_temperature}",
+                flush=True,
+            )
         use_sparse = str(ds).lower() != "dense"
         dens = None
         for depth in args.depths:

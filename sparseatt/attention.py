@@ -37,12 +37,23 @@ class Qwen3RotaryEmbedding(nn.Module):
         dim: int,
         max_position_embeddings: int = 32768,
         base: float = 1000000.0,
+        train_position_scale_set: Optional[list[float]] = None,
         device: Optional[torch.device] = None,
     ):
         super().__init__()
         self.dim = dim
         self.max_position_embeddings = max_position_embeddings
         self.base = base
+
+        raw_scales = train_position_scale_set or []
+        scales = [float(scale) for scale in raw_scales]
+        if any(not torch.isfinite(torch.tensor(scale)) or scale <= 0.0 for scale in scales):
+            raise ValueError("rope_train_position_scale_set must contain finite positive values")
+        self.register_buffer(
+            "train_position_scales",
+            torch.tensor(scales, dtype=torch.float32, device=device),
+            persistent=False,
+        )
         
         inv_freq = 1.0 / (
             self.base ** (torch.arange(0, self.dim, 2, dtype=torch.float32, device=device) / self.dim)
@@ -53,6 +64,18 @@ class Qwen3RotaryEmbedding(nn.Module):
     def forward(
         self, x: torch.Tensor, position_ids: torch.Tensor
     ) -> Tuple[torch.Tensor, torch.Tensor]:
+        # Mixed sparse training resamples a mask (and therefore its realised
+        # key-distance distribution) independently in every layer.  This dense
+        # control mirrors only that positional exposure: each layer samples one
+        # scalar for the whole micro-batch, while all attention links remain
+        # present.  Eval is deliberately untouched.
+        if self.training and self.train_position_scales.numel() > 0:
+            scale_idx = torch.randint(
+                self.train_position_scales.numel(),
+                (1,),
+                device=position_ids.device,
+            )
+            position_ids = position_ids.float() * self.train_position_scales[scale_idx]
         inv_freq_expanded = self.inv_freq[None, :, None].float().expand(position_ids.shape[0], -1, 1)
         position_ids_expanded = position_ids[:, None, :].float()
         
@@ -115,6 +138,7 @@ class Qwen3Attention(nn.Module):
             self.head_dim,
             max_position_embeddings=config.max_position_embeddings,
             base=config.rope_theta,
+            train_position_scale_set=config.rope_train_position_scale_set,
         )
         
         # For Qwen3, we have q_norm and k_norm per layer
@@ -199,4 +223,3 @@ class Qwen3Attention(nn.Module):
         hidden_states = hidden_states[:, :, None, :, :].expand(batch, num_kv_heads, n_rep, slen, head_dim)
         return hidden_states.reshape(batch, num_kv_heads * n_rep, slen, head_dim)
     
-
