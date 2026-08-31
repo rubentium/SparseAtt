@@ -1,0 +1,133 @@
+{
+  "created_utc": "2026-08-21T15:33:53.553738+00:00",
+  "status": "locked; frozen rerun in progress",
+  "git_head": "5637886f0cc760009989b14e68c6ae06d4827418",
+  "git_worktree_diff_sha256": "faf6f0939866821716993b53e1c68b99994b89277aa7177a462653438ef412e7",
+  "python": "/mloscratch/homes/navasard/conda/bin/python3.13",
+  "python_version": "3.13.13 | packaged by Anaconda, Inc. | (main, Apr 14 2026, 06:19:41) [GCC 14.3.0]",
+  "torch": "2.11.0+cu130",
+  "cuda": "580.159.04",
+  "code_inventory": [
+    {
+      "path": "train.py",
+      "bytes": 63827,
+      "sha256": "2d80912bb4bb6f202f3228d597351adaa4dfbd7b698192354d04db9f17be555a"
+    },
+    {
+      "path": "sparseatt/attention.py",
+      "bytes": 9100,
+      "sha256": "20c25750a1384d4c6f39a5e9827c3a8385c797da7a66d4b618b02b363bc96e9d"
+    },
+    {
+      "path": "sparseatt/sparse_attention.py",
+      "bytes": 22834,
+      "sha256": "bfca7636d93d61e27ad5015210f9afb960cd48f24c4e27d825f1a6e906339254"
+    },
+    {
+      "path": "sparseatt/moba_attention.py",
+      "bytes": 5847,
+      "sha256": "280a74448d1dc2f6a8f55746a3b1d65ad48eb92bddb8311b6c0b7bcb8c534d5f"
+    },
+    {
+      "path": "sparseatt/config.py",
+      "bytes": 3463,
+      "sha256": "451aba8ac471a3ead18dcbf92961ffe5118b099d5ec1df60be263eb4112de731"
+    },
+    {
+      "path": "sparseatt/model.py",
+      "bytes": 20970,
+      "sha256": "234ee1f5f4e46a21ff4f7159d6c000e350140e8ec77dd74b4a53a7fa27140032"
+    },
+    {
+      "path": "eval/moba_eval.py",
+      "bytes": 12940,
+      "sha256": "4fb79a2408e6fd1767f2b9ca11c25a0e560a3435c3cbd5dab60297f41ce7d35b"
+    },
+    {
+      "path": "eval/run_pinned_365m_matched.py",
+      "bytes": 4442,
+      "sha256": "c92945b28a503888c738ee45433565f1e1d4effc178826408154a32d04893347"
+    }
+  ],
+  "corpus_inventory": [
+    {
+      "path": "/mloscratch/homes/navasard/data/arxiv_ood_windows",
+      "exists": true,
+      "files": 3,
+      "bytes": 3147142,
+      "inventory_sha256": "e7dd2f5561b1bdb1f3ad2d2554b1106bcab65bba61c2332528588ea6bfd18825"
+    },
+    {
+      "path": "/mloscratch/homes/navasard/data/fineweb_val_seed42",
+      "exists": true,
+      "files": 3,
+      "bytes": 4195846,
+      "inventory_sha256": "76bf077a7a065d19bfd6d37158327d1da819ffa5412c7c48d6294de9657f83d3"
+    },
+    {
+      "path": "/mloscratch/homes/navasard/data/pg19_ood_windows",
+      "exists": true,
+      "files": 3,
+      "bytes": 3147142,
+      "inventory_sha256": "4511247712ec1e6adc1e8119d8f9fe6b44943bd1ee387b6ca8c0486d81f4c906"
+    }
+  ],
+  "rerun": {
+    "script": "eval/run_pinned_365m_matched.py",
+    "output": "eval/results/P0_FROZEN_MATCHED_20260821",
+    "jobs": 120,
+    "seeds": [
+      42,
+      43,
+      44,
+      45,
+      46
+    ],
+    "arms": [
+      "dense",
+      "mixed"
+    ],
+    "lengths_primary": [
+      8192,
+      16384
+    ],
+    "lengths_secondary": [
+      12288,
+      24576
+    ],
+    "corpora": [
+      "arxiv",
+      "fineweb",
+      "pg19"
+    ],
+    "budgets_primary": {
+      "8192": [
+        64,
+        31,
+        16,
+        8,
+        4
+      ],
+      "16384": [
+        128,
+        64,
+        32,
+        16,
+        8
+      ]
+    },
+    "unit": "seed-paired; no optional stopping"
+  },
+  "tests": {
+    "pytest": "52 passed",
+    "tiny_full_moba_equivalence": {
+      "max_abs_logit_error": 2.2351741790771484e-07,
+      "mean_abs_logit_error": 3.2412962980288285e-08,
+      "nll_equal": true
+    }
+  },
+  "notes": [
+    "Manifest records the current uncommitted worktree; archival submission requires committing or tagging this exact code state.",
+    "Checkpoint model.pt content hashes are deferred until the frozen rerun completes to avoid competing with active eval I/O."
+  ]
+}
