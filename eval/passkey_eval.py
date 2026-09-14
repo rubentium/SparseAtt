@@ -12,7 +12,7 @@ sparse-deploy path is identical to the PPL sweep.
 Run one instance per GPU (one checkpoint each).
 """
 from __future__ import annotations
-import argparse, json, random, sys, math
+import argparse, json, random, sys, math, os
 from pathlib import Path
 import torch
 
@@ -114,6 +114,14 @@ def main():
                 for d in args.depths}
 
     rows = []
+    partial = Path(args.tsv_output); partial.parent.mkdir(parents=True, exist_ok=True)
+    marker = Path(str(partial) + ".inprogress"); marker.touch()
+    fields = ["label", "ckpt", "deploy", "density", "depth", "exact_match", "token_acc", "n"]
+    def flush_row(row):
+        new = not partial.exists() or partial.stat().st_size == 0
+        with open(partial, "a") as h:
+            if new: h.write("\t".join(fields) + "\n")
+            h.write("\t".join(str(row[k]) for k in fields) + "\n"); h.flush(); os.fsync(h.fileno())
     for ds in args.deploy_sparsity:
         print(f"[{args.label}] loading deploy_sparsity={ds} ...", flush=True)
         model = load_model_for_deploy(
@@ -147,10 +155,12 @@ def main():
             rows.append(dict(label=args.label, ckpt=Path(args.checkpoint).name, deploy=ds,
                              density=round(density, 4), depth=depth, exact_match=round(em, 4),
                              token_acc=round(ta, 4), n=len(all_exact)))
+            flush_row(rows[-1])
         del model
         torch.cuda.empty_cache()
 
     out = Path(args.tsv_output); out.parent.mkdir(parents=True, exist_ok=True)
+    marker.unlink(missing_ok=True)
     with open(out, "w") as f:
         f.write("label\tckpt\tdeploy\tdensity\tdepth\texact_match\ttoken_acc\tn\n")
         for r in rows:

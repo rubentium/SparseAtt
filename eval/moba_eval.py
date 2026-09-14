@@ -51,8 +51,8 @@ WORDS = [
 ]
 
 
-def _value(rng: random.Random) -> str:
-    return " ".join(str(rng.randint(0, 9)) for _ in range(5))
+def _value(rng: random.Random, width: int = 5) -> str:
+    return " ".join(str(rng.randint(0, 9)) for _ in range(width))
 
 
 def _assemble(tokenizer, eval_len, depth, items, question, answer):
@@ -82,10 +82,21 @@ def _assemble(tokenizer, eval_len, depth, items, question, answer):
     return ids, len(answer)
 
 
-def build_ruler_example(tokenizer, task, eval_len, depth, rng, n_keys, n_values, hops):
+def build_ruler_example(
+    tokenizer,
+    task,
+    eval_len,
+    depth,
+    rng,
+    n_keys,
+    n_values,
+    hops,
+    value_width,
+    evidence_repeats,
+):
     if task == "niah_multikey":
         words = rng.sample(WORDS, n_keys)
-        values = {word: _value(rng) for word in words}
+        values = {word: _value(rng, value_width) for word in words}
         target = rng.choice(words)
         items = [
             tokenizer(
@@ -102,7 +113,7 @@ def build_ruler_example(tokenizer, task, eval_len, depth, rng, n_keys, n_values,
         answer = tokenizer(" " + values[target], add_special_tokens=False)["input_ids"]
     elif task == "niah_multivalue":
         key = rng.choice(WORDS)
-        values = [_value(rng) for _ in range(n_values)]
+        values = [_value(rng, value_width) for _ in range(n_values)]
         items = [
             tokenizer(
                 f"\nOne of the special magic numbers for {key} is {value}.\n",
@@ -117,8 +128,50 @@ def build_ruler_example(tokenizer, task, eval_len, depth, rng, n_keys, n_values,
         answer = tokenizer(
             " " + " , ".join(values), add_special_tokens=False
         )["input_ids"]
+    elif task == "niah_multivalue_query":
+        key = rng.choice(WORDS)
+        values = [_value(rng, value_width) for _ in range(n_values)]
+        ordinals = ["first", "second", "third", "fourth"]
+        if n_values > len(ordinals):
+            raise ValueError("niah_multivalue_query supports at most four values")
+        items = [
+            tokenizer(
+                f"\n[FACT] The {ordinals[i]} special value for {key} is {value}.\n",
+                add_special_tokens=False,
+            )["input_ids"]
+            for i, value in enumerate(values)
+        ]
+        query_index = rng.randrange(n_values)
+        question = tokenizer(
+            f"\n\nWhat is the {ordinals[query_index]} special value for {key}? Answer:",
+            add_special_tokens=False,
+        )["input_ids"]
+        answer = tokenizer(
+            " " + values[query_index], add_special_tokens=False
+        )["input_ids"]
+    elif task == "vt_explicit":
+        root = _value(rng, value_width)
+        names = [chr(ord("A") + i) for i in range(hops)]
+        items = [
+            tokenizer(
+                f"\n[ASSIGNMENT] {names[0]} has value {root}.\n",
+                add_special_tokens=False,
+            )["input_ids"]
+        ]
+        for hop in range(1, hops):
+            items.append(
+                tokenizer(
+                    f"\n[ASSIGNMENT] {names[hop]} copies the value from {names[hop - 1]}.\n",
+                    add_special_tokens=False,
+                )["input_ids"]
+            )
+        question = tokenizer(
+            f"\n\nFollow the assignments. What value does {names[-1]} have? Answer:",
+            add_special_tokens=False,
+        )["input_ids"]
+        answer = tokenizer(" " + root, add_special_tokens=False)["input_ids"]
     else:
-        root = _value(rng)
+        root = _value(rng, value_width)
         items = [
             tokenizer(f"\nVAR X1 = {root}.\n", add_special_tokens=False)["input_ids"]
         ]
@@ -133,6 +186,7 @@ def build_ruler_example(tokenizer, task, eval_len, depth, rng, n_keys, n_values,
             add_special_tokens=False,
         )["input_ids"]
         answer = tokenizer(" " + root, add_special_tokens=False)["input_ids"]
+    items = items * evidence_repeats
     return _assemble(tokenizer, eval_len, depth, items, question, answer)
 
 
@@ -223,7 +277,13 @@ def main():
     parser.add_argument("--max-windows", type=int, default=48)
     parser.add_argument(
         "--task",
-        choices=["niah_multikey", "niah_multivalue", "vt"],
+        choices=[
+            "niah_multikey",
+            "niah_multivalue",
+            "niah_multivalue_query",
+            "vt",
+            "vt_explicit",
+        ],
         default="niah_multikey",
     )
     parser.add_argument(
@@ -233,6 +293,8 @@ def main():
     parser.add_argument("--n-keys", type=int, default=4)
     parser.add_argument("--n-values", type=int, default=3)
     parser.add_argument("--hops", type=int, default=4)
+    parser.add_argument("--value-width", type=int, default=5)
+    parser.add_argument("--evidence-repeats", type=int, default=1)
     parser.add_argument("--example-seed", type=int, default=0)
     parser.add_argument("--warmup", type=int, default=3)
     parser.add_argument("--repeats", type=int, default=10)
@@ -276,6 +338,8 @@ def main():
                     args.n_keys,
                     args.n_values,
                     args.hops,
+                    args.value_width,
+                    args.evidence_repeats,
                 )
                 for _ in range(args.n_per_depth)
             ]

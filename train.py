@@ -71,6 +71,8 @@ class TrainConfig:
     seed: int = 42
     verbose: bool = False
     checkpoint_activations: bool = False
+    # Explicit per-rank DataLoader cursor for a deliberate DDP world-size migration.
+    resume_micro_step_override: Optional[int] = None
     
     # Distributed
     strategy: str = "ddp"
@@ -151,6 +153,7 @@ class TrainConfig:
             config.seed = t.get("seed", config.seed)
             config.verbose = t.get("verbose", config.verbose)
             config.checkpoint_activations = t.get("checkpoint_activations", config.checkpoint_activations)
+            config.resume_micro_step_override = t.get("resume_micro_step_override", config.resume_micro_step_override)
         if "distributed" in data:
             config.strategy = data["distributed"].get("strategy", config.strategy)
             config.mixed_precision = data["distributed"].get("mixed_precision", config.mixed_precision)
@@ -1069,7 +1072,10 @@ def train(config: TrainConfig):
             if is_main_process(rank):
                 print(f"Warning: could not set sparse compile backend fallback: {exc}")
 
-    model = torch.compile(model)
+    if os.environ.get("SPARSEATT_DISABLE_COMPILE", "0") != "1":
+        model = torch.compile(model)
+    elif is_main_process(rank):
+        print("torch.compile disabled for this run")
     
     dense_eval_model = None
     if is_main_process(rank) and config.attention_type == "sparse_stochastic" and config.sparse_val_dense_compare:
@@ -1226,6 +1232,12 @@ def train(config: TrainConfig):
             resume_mask_rng_state = _rng_state.get("mask_rng")
         if resume_mask_rng_state is not None:
             mask_rng.set_state(resume_mask_rng_state)
+        if config.resume_micro_step_override is not None:
+            if config.resume_micro_step_override < 0:
+                raise ValueError("resume_micro_step_override must be non-negative")
+            if is_main_process(rank):
+                print(f"Overriding resume micro-step {resume_micro_step} -> {config.resume_micro_step_override} for DDP migration")
+            resume_micro_step = config.resume_micro_step_override
         if is_main_process(rank):
             print(f"Resuming training from step {global_step}")
     
@@ -1261,6 +1273,7 @@ def train(config: TrainConfig):
     start_time = time.time()
     last_log_time = start_time
     last_log_step = global_step
+    _resume_initial_global_step = global_step
     
     if is_main_process(rank):
         print("Starting training...")
@@ -1438,12 +1451,15 @@ def train(config: TrainConfig):
         if config.max_steps and global_step >= config.max_steps:
             break
     
-    # Final save
-    save_checkpoint(
-        model, optimizer, scheduler, global_step, config, rank,
-        epoch=epoch, micro_step=step + 1, mask_rng=mask_rng,
-        loader_generator=loader_generator,
-    )
+    # Do not overwrite the source checkpoint if a resume exits without a new optimizer step.
+    if not config.resume_from_checkpoint or global_step > _resume_initial_global_step:
+        save_checkpoint(
+            model, optimizer, scheduler, global_step, config, rank,
+            epoch=epoch, micro_step=step + 1, mask_rng=mask_rng,
+            loader_generator=loader_generator,
+        )
+    elif is_main_process(rank):
+        print(f"Skipping final save: no new optimizer step after resume at {global_step}")
     
     if config.wandb_enabled and is_main_process(rank):
         wandb.finish()

@@ -156,6 +156,13 @@ def main():
                 for d in args.depths}
 
     rows = []
+    partial = Path(args.tsv_output); partial.parent.mkdir(parents=True, exist_ok=True)
+    marker = Path(str(partial) + ".inprogress"); marker.touch()
+    def flush_row(row):
+        new = not partial.exists() or partial.stat().st_size == 0
+        with open(partial, "a") as h:
+            if new: h.write("label\ttask\tdeploy\tdensity\tdepth\texact_match\ttoken_acc\tn\n")
+            h.write("\t".join(str(x) for x in row) + "\n"); h.flush(); os.fsync(h.fileno())
     for ds in args.deploy_sparsity:
         print(f"[{args.label}/{args.task}] deploy={ds} loading ...", flush=True)
         model = load_model_for_deploy(
@@ -181,9 +188,11 @@ def main():
             print(f"[{args.label}/{args.task}] deploy={ds} density={density:.3f} depth={depth} "
                   f"exact={em:.2f} tokacc={ta:.2f}", flush=True)
             rows.append((args.label, args.task, ds, round(density, 4), depth, round(em, 4), round(ta, 4), len(all_exact)))
+            flush_row(rows[-1])
         del model; torch.cuda.empty_cache()
 
     out = Path(args.tsv_output); out.parent.mkdir(parents=True, exist_ok=True)
+    marker.unlink(missing_ok=True)
     with open(out, "w") as f:
         f.write("label\ttask\tdeploy\tdensity\tdepth\texact_match\ttoken_acc\tn\n")
         for r in rows:

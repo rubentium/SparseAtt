@@ -1,0 +1,1 @@
+exec(open('/mloscratch/homes/navasard/sparse/SparseAtt/eval/a100_safe_queue.py').read().replace("print('SAFE_JOBS',len(jobs),flush=True)", "jobs=[j for j in jobs if j[0].startswith('1p2b_') and '_16384_' in j[0]][0::2]; print('SAFE16_A',len(jobs),flush=True)"))

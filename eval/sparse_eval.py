@@ -34,6 +34,7 @@ import argparse
 import copy
 import json
 import math
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 import sys
@@ -428,6 +429,8 @@ def main() -> None:
     print(f"[sparse-eval] {windows.shape[0]} windows x {windows.shape[1]} tokens")
 
     rows: list[dict[str, Any]] = []
+    marker = Path(str(args.tsv_output) + ".inprogress") if args.tsv_output else None
+    if marker: marker.parent.mkdir(parents=True, exist_ok=True); marker.touch()
     for checkpoint in args.checkpoints:
         for deploy_sparsity in args.deploy_sparsity:
             print(f"[sparse-eval] {checkpoint} @ deploy_sparsity={deploy_sparsity} "
@@ -476,6 +479,15 @@ def main() -> None:
                   f"nll={metrics['avg_nll']:.4f} density={metrics['realized_block_density']:.4f} "
                   f"tokens={metrics['tokens']}")
             rows.append(row)
+            if args.tsv_output:
+                import csv as _csv
+                _p = Path(args.tsv_output); _p.parent.mkdir(parents=True, exist_ok=True)
+                _fields = ["checkpoint", "deploy_sparsity", "deploy_pattern", "mask_mode", "force_sparse_layers", "eval_len", "dataset", "realized_block_density", "avg_nll", "perplexity", "tokens", "windows"]
+                _new = not _p.exists() or _p.stat().st_size == 0
+                with open(_p, "a", newline="", encoding="utf-8") as _h:
+                    _w = _csv.DictWriter(_h, fieldnames=_fields, delimiter="\t")
+                    if _new: _w.writeheader()
+                    _w.writerow({k: row.get(k, "") for k in _fields}); _h.flush(); os.fsync(_h.fileno())
             del model
             if device.type == "cuda":
                 torch.cuda.empty_cache()
@@ -504,6 +516,7 @@ def main() -> None:
             "force_sparse_layers", "eval_len", "dataset", "realized_block_density",
             "avg_nll", "perplexity", "tokens", "windows",
         ]
+        if marker: marker.unlink(missing_ok=True)
         with open(tsv, "w", newline="", encoding="utf-8") as handle:
             writer = csv.DictWriter(handle, fieldnames=fields, delimiter="\t")
             writer.writeheader()

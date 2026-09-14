@@ -170,7 +170,11 @@ class Qwen3Attention(nn.Module):
             value_states, 
             attn_mask=attention_mask, 
             dropout_p=self.attention_dropout if self.training else 0.0,
-            is_causal=True
+            # With a KV cache, the model supplies an explicit causal mask whose
+            # query positions are offset by the cached prefix.  SDPA's
+            # ``is_causal=True`` assumes square alignment and incorrectly masks
+            # those positions during token-by-token generation.
+            is_causal=attention_mask is None
         )
         
         attn_weights = None # SDPA doesn't materialize weights, saving massive memory
