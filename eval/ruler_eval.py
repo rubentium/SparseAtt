@@ -13,6 +13,7 @@ Reuses eval.sparse_eval.load_model_for_deploy + eval.passkey_eval.score_batch so
 sparse-deploy path is identical to passkey/PPL. One instance per GPU per (task).
 """
 from __future__ import annotations
+import os
 import argparse, math, random, sys
 from pathlib import Path
 import torch

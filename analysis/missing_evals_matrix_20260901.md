@@ -48,3 +48,31 @@ The following are incomplete as balanced model × context matrices:
 6. Optional LongBench and generic-capability context sweeps.
 
 The paper does not require every optional cell above. The first four items are the highest-value gaps for making the scale/context claims fully symmetric.
+
+## Execution status (2026-09-01)
+
+The states below refer to the current evaluation queues. “Scheduled” means a command is queued or running; it does not mean that a completed TSV already exists.
+
+### Completed
+
+- Existing matched 1.2B/3B PPL and retrieval campaigns, including the prior 3B context results.
+- Seed-71 mixed retrieval battery (22/22 files).
+- Scale-matched 8k/16k/24k/30k campaign (75/75 files).
+
+### Scheduled or in flight
+
+- **P4 matched gaps:** 365M seed-43 24k retrieval; 1.2B seed-70 16k/30k PPL and 24k retrieval; 3B 24k retrieval.
+- **P4 extra seeds:** 365M seeds 44–47 dense/mixed 24k retrieval; 1.2B seed-71 dense/mixed 16k/30k PPL and 24k retrieval.
+- **A100-safe follow-up:** 365M seeds 44–47 dense/mixed 24k PPL, plus 1.2B seeds 70–71 dense/mixed 16k PPL. This queue starts automatically after the current 365M A100 queue and skips failed/timed-out jobs.
+- These queues cover the high-priority extension-PPL and 24k retrieval gaps. Results remain pending until their TSVs are written.
+
+### Not scheduled
+
+- Balanced fixed-mask controls at 24k/30k for 1.2B and 3B.
+- The remaining balanced resampled-mask controls (especially seed-balanced 24k/30k comparisons).
+- Complete LongBench context sweep.
+- Matched MMLU/ARC/GSM8K comparisons for 365M and 1.2B, including context sweeps.
+- Matched 24k throughput/memory measurements.
+- Selector-specific deployment baselines (MoBA, Quest, sliding, H2O, StreamingLLM) beyond the existing partial tests.
+
+The currently scheduled queues address the core paper claims; the “Not scheduled” items are optional controls or broadening work and should not be interpreted as completed evidence.

@@ -17,7 +17,7 @@
   },
   "training": {
     "output_dir": "/mloscratch/homes/navasard/sparse/checkpoints/l8k1p2b_dense_seed71",
-    "resume_from_checkpoint": "/mloscratch/homes/navasard/sparse/checkpoints/l8k1p2b_dense_seed71/run_20260823_140253/checkpoint-13250",
+    "resume_from_checkpoint": "/mloscratch/homes/navasard/sparse/checkpoints/l8k1p2b_dense_seed71/run_20260823_140253/checkpoint-46000",
     "force_new_run": false,
     "num_epochs": 1,
     "max_steps": 50462,

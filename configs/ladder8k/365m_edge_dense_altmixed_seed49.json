@@ -17,7 +17,7 @@
   },
   "training": {
     "output_dir": "/mloscratch/homes/navasard/sparse/checkpoints/l8k365m_edge_dense_altmixed_seed49",
-    "resume_from_checkpoint": null,
+    "resume_from_checkpoint": "/mloscratch/homes/navasard/sparse/checkpoints/l8k365m_edge_dense_altmixed_seed49/run_20260825_192725/checkpoint-2750",
     "force_new_run": true,
     "num_epochs": 1,
     "max_steps": 44000,
