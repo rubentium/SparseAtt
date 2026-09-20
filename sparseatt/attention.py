@@ -5,6 +5,7 @@ This file is kept separate for easy modification during token pruning experiment
 """
 
 from typing import Optional, Tuple
+import math
 
 import torch
 import torch.nn as nn
@@ -144,6 +145,33 @@ class Qwen3Attention(nn.Module):
         # For Qwen3, we have q_norm and k_norm per layer
         self.q_norm = Qwen3RMSNorm(self.head_dim, eps=config.rms_norm_eps)
         self.k_norm = Qwen3RMSNorm(self.head_dim, eps=config.rms_norm_eps)
+        # Eval-only diagnostic. When positive, sample this many causal query
+        # positions and retain head-averaged attention entropy. The default is
+        # disabled and therefore leaves training/evaluation behavior unchanged.
+        self.entropy_probe_queries = 0
+        self.last_entropy_probe = None
+
+    @torch.no_grad()
+    def _measure_attention_entropy(self, query_states, key_states):
+        seq_len = query_states.shape[2]
+        count = min(int(self.entropy_probe_queries), seq_len)
+        # Include short and long prefixes while avoiding the degenerate first token.
+        positions = torch.linspace(1, seq_len - 1, count, device=query_states.device).round().long().unique()
+        kt = key_states.transpose(-1, -2)
+        records = []
+        for chunk in positions.split(4):
+            q = query_states.index_select(2, chunk)
+            scores = torch.matmul(q, kt) / math.sqrt(self.head_dim)
+            keys = torch.arange(seq_len, device=scores.device)
+            allowed = keys[None, None, None, :] <= chunk[None, None, :, None]
+            scores = scores.float().masked_fill(~allowed, float('-inf'))
+            logz = torch.logsumexp(scores, dim=-1)
+            probs = torch.softmax(scores, dim=-1)
+            entropy = logz - torch.sum(probs * scores.masked_fill(~allowed, 0.0), dim=-1)
+            mean_heads = entropy.mean(dim=(0, 1)).cpu().tolist()
+            records.extend((int(pos), int(pos)+1, float(ent)) for pos,ent in zip(chunk.cpu().tolist(),mean_heads))
+            del q,scores,allowed,logz,probs,entropy
+        self.last_entropy_probe = records
         
     def forward(
         self,
@@ -187,6 +215,9 @@ class Qwen3Attention(nn.Module):
         
         key_states = self._repeat_kv(key_states, self.num_key_value_groups)
         value_states = self._repeat_kv(value_states, self.num_key_value_groups)
+
+        if self.entropy_probe_queries:
+            self._measure_attention_entropy(query_states, key_states)
         
         attn_output = F.scaled_dot_product_attention(
             query_states,

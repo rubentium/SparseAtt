@@ -186,15 +186,44 @@ def build_ruler_example(
     return _assemble(tokenizer, eval_len, depth, items, question, answer)
 
 
-def load_moba(checkpoint, top_k, block_size, device, dtype):
+def load_moba(checkpoint, top_k, block_size, device, dtype, attention_temperature=1.0):
     config = Qwen3Config.from_json(str(checkpoint / "config.json"))
     config.attention_type = "moba"
     config.moba_block_size = block_size
     config.moba_top_k = top_k
     model = Qwen3ForCausalLM(config).to(device=device, dtype=dtype)
     _load_weights(model, checkpoint)
+    if attention_temperature <= 0:
+        raise ValueError("attention_temperature must be positive")
+    if attention_temperature != 1.0:
+        # Match the temperature convention used by ruler_eval/passkey_eval:
+        # q_norm / tau, applied only at inference.
+        with torch.no_grad():
+            for layer in model.model.layers:
+                q_norm = getattr(layer.self_attn, "q_norm", None)
+                if q_norm is not None:
+                    q_norm.weight.div_(attention_temperature)
     model.eval()
     return torch.compile(model)
+
+
+def set_attention_temperature(model, tau):
+    """Set, rather than cumulatively apply, inference-time temperature."""
+    if tau <= 0:
+        raise ValueError("attention temperature must be positive")
+    base = getattr(model, "_orig_mod", model)
+    with torch.no_grad():
+        for layer in base.model.layers:
+            q_norm = layer.self_attn.q_norm
+            if not hasattr(q_norm, "_temperature_pristine"):
+                q_norm._temperature_pristine = q_norm.weight.detach().clone()
+            q_norm.weight.copy_(q_norm._temperature_pristine / tau)
+
+
+def set_top_k(model, top_k):
+    base = getattr(model, "_orig_mod", model)
+    for layer in base.model.layers:
+        layer.self_attn.top_k = int(top_k)
 
 
 @torch.no_grad()
@@ -296,6 +325,8 @@ def main():
     parser.add_argument("--repeats", type=int, default=10)
     parser.add_argument("--device", default=None)
     parser.add_argument("--dtype", default="bf16")
+    parser.add_argument("--attention-temperature", "--tau", dest="attention_temperature", type=float, default=1.0)
+    parser.add_argument("--taus", nargs="+", type=float, help="temperatures to evaluate in one loaded process")
     parser.add_argument("--tsv-output", required=True)
     args = parser.parse_args()
 
@@ -342,37 +373,29 @@ def main():
             for depth in args.depths
         }
 
+    taus = args.taus or [args.attention_temperature]
+    model = load_moba(checkpoint, args.top_k[0], args.block_size, device, dtype)
     for top_k in args.top_k:
-        model = load_moba(checkpoint, top_k, args.block_size, device, dtype)
+        set_top_k(model, top_k)
         budget_fraction = top_k / (args.eval_len // args.block_size)
-        if args.mode == "ppl":
-            nll, perplexity, tokens = score_ppl(
-                model, windows, args.batch_size, device, dtype
-            )
-            rows.append((top_k, budget_fraction, nll, perplexity, tokens, len(windows)))
-        elif args.mode == "ruler":
-            for depth, depth_examples in examples.items():
-                exact, token_accuracy = score_ruler(
-                    model, depth_examples, args.batch_size, device, dtype
-                )
-                rows.append(
-                    (top_k, budget_fraction, depth, exact, token_accuracy, len(depth_examples))
-                )
-        else:
-            batch = windows[: args.batch_size].to(device)
-            latency, tokens_per_second, peak_memory = score_efficiency(
-                model, batch, args.warmup, args.repeats, device, dtype
-            )
-            rows.append(
-                (top_k, budget_fraction, latency, tokens_per_second, peak_memory)
-            )
-        del model
-        torch.cuda.empty_cache()
+        for tau in taus:
+            set_attention_temperature(model, tau)
+            if args.mode == "ppl":
+                nll, perplexity, tokens = score_ppl(model, windows, args.batch_size, device, dtype)
+                rows.append((top_k, budget_fraction, tau, nll, perplexity, tokens, len(windows)))
+            elif args.mode == "ruler":
+                for depth, depth_examples in examples.items():
+                    exact, token_accuracy = score_ruler(model, depth_examples, args.batch_size, device, dtype)
+                    rows.append((top_k, budget_fraction, tau, depth, exact, token_accuracy, len(depth_examples)))
+            else:
+                batch = windows[: args.batch_size].to(device)
+                latency, tokens_per_second, peak_memory = score_efficiency(model, batch, args.warmup, args.repeats, device, dtype)
+                rows.append((top_k, budget_fraction, tau, latency, tokens_per_second, peak_memory))
 
     with output.open("w") as handle:
         if args.mode == "ppl":
             handle.write(
-                "label\tcheckpoint\tdeploy_topk\tbudget_fraction\tavg_nll\t"
+                "label\tcheckpoint\tdeploy_topk\tbudget_fraction\ttau\tavg_nll\t"
                 "perplexity\ttokens\twindows\n"
             )
             for row in rows:
@@ -381,8 +404,8 @@ def main():
                 )
         elif args.mode == "ruler":
             handle.write(
-                "label\tcheckpoint\ttask\tdeploy_topk\tbudget_fraction\tdepth\t"
-                "exact_match\ttoken_acc\tn\n"
+                "label\tcheckpoint\ttask\tdeploy_topk\tbudget_fraction\ttau\t"
+                "depth\texact_match\ttoken_acc\tn\n"
             )
             for row in rows:
                 handle.write(
@@ -392,13 +415,15 @@ def main():
                 )
         else:
             handle.write(
-                "label\tcheckpoint\tdeploy_topk\tbudget_fraction\tlatency_s\t"
+                "label\tcheckpoint\tdeploy_topk\tbudget_fraction\ttau\tlatency_s\t"
                 "tokens_per_second\tpeak_memory_bytes\n"
             )
             for row in rows:
                 handle.write(
                     f"{args.label}\t{checkpoint}\t" + "\t".join(map(str, row)) + "\n"
                 )
+    del model
+    torch.cuda.empty_cache()
 
 
 if __name__ == "__main__":

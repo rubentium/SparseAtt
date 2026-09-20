@@ -18,6 +18,7 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from eval.sparse_eval import load_model_for_deploy, _sample_sparse_indices
+from eval.moba_eval import load_moba
 from eval.checkpoint import parse_dtype, resolve_device
 from sparseatt import load_tokenizer
 
@@ -86,6 +87,8 @@ def main():
     ap.add_argument("--label", required=True)
     ap.add_argument("--tokenizer-path", required=True)
     ap.add_argument("--deploy-sparsity", nargs="+", default=["dense", "31", "16", "8", "4"])
+    ap.add_argument("--deploy-mode", choices=["random", "topk"], default="random",
+                    help="Deployment selector for non-dense values.")
     ap.add_argument("--depths", nargs="+", type=float, default=[0.1, 0.3, 0.5, 0.7, 0.9])
     ap.add_argument("--n-per-depth", type=int, default=20)
     ap.add_argument("--eval-len", type=int, default=8192)
@@ -128,12 +131,16 @@ def main():
             h.write("\t".join(str(row[k]) for k in fields) + "\n"); h.flush(); os.fsync(h.fileno())
     for ds in args.deploy_sparsity:
         print(f"[{args.label}] loading deploy_sparsity={ds} ...", flush=True)
-        model = load_model_for_deploy(
-            checkpoint_dir=args.checkpoint, deploy_sparsity=ds, eval_len=args.eval_len,
-            block_size=args.block_size, pattern="random",
-            force_sparse_layers=args.force_sparse_layers, mask_pool_size=args.mask_pool_size,
-            mask_seed=args.mask_seed, h2o_recent=32, device=device, dtype=dtype,
-            share_masks=args.share_masks)
+        if args.deploy_mode == "topk" and str(ds).lower() != "dense":
+            model = load_moba(Path(args.checkpoint), int(ds), args.block_size, device, dtype,
+                              attention_temperature=args.attention_temperature)
+        else:
+            model = load_model_for_deploy(
+                checkpoint_dir=args.checkpoint, deploy_sparsity=ds, eval_len=args.eval_len,
+                block_size=args.block_size, pattern="random",
+                force_sparse_layers=args.force_sparse_layers, mask_pool_size=args.mask_pool_size,
+                mask_seed=args.mask_seed, h2o_recent=32, device=device, dtype=dtype,
+                share_masks=args.share_masks)
         if args.attention_temperature != 1.0:
             with torch.no_grad():
                 for layer in model.model.layers:
@@ -148,13 +155,17 @@ def main():
                 chunk = ex[i:i + args.batch_size]
                 bids = [ids for ids, _ in chunk]
                 alens = [a for _, a in chunk]
-                e, t = score_batch(model, bids, alens, args.mask_mode, device, dtype, use_sparse)
+                e, t = score_batch(model, bids, alens, args.mask_mode, device, dtype,
+                                   use_sparse and args.deploy_mode == "random")
                 all_exact += e; all_tok += t
             if use_sparse and dens is None:
-                dens = sum(l.self_attn.realized_block_density() for l in model.model.layers
-                           if getattr(l, "is_sparse", False))
-                nlayer = sum(1 for l in model.model.layers if getattr(l, "is_sparse", False))
-                dens = dens / max(nlayer, 1)
+                if args.deploy_mode == "topk":
+                    dens = int(ds) / max(args.eval_len // args.block_size, 1)
+                else:
+                    dens = sum(l.self_attn.realized_block_density() for l in model.model.layers
+                               if getattr(l, "is_sparse", False))
+                    nlayer = sum(1 for l in model.model.layers if getattr(l, "is_sparse", False))
+                    dens = dens / max(nlayer, 1)
             density = 1.0 if not use_sparse else dens
             em = sum(all_exact) / len(all_exact)
             ta = sum(all_tok) / len(all_tok)
