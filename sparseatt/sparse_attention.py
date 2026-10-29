@@ -293,8 +293,11 @@ class Qwen3SparseStochasticAttention(Qwen3Attention):
         key_states = key_states.view(batch_size, seq_len, self.num_key_value_heads, self.head_dim).transpose(1, 2)
         value_states = value_states.view(batch_size, seq_len, self.num_key_value_heads, self.head_dim).transpose(1, 2)
 
-        query_states = self.q_norm(query_states)
-        key_states = self.k_norm(key_states)
+        if self.qk_norm == "on":
+            query_states = self.q_norm(query_states)
+            key_states = self.k_norm(key_states)
+        if self.qk_norm == "off" or self._use_query_temperature:
+            query_states = query_states * self._query_temperature_scale.to(dtype=query_states.dtype)
 
         cos, sin = self.rotary_emb(value_states, position_ids)
         query_states, key_states = apply_rotary_pos_emb(query_states, key_states, cos, sin)

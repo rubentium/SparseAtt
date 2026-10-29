@@ -64,8 +64,11 @@ class Qwen3ASEntmaxAttention(Qwen3Attention):
         k = self.k_proj(hidden_states).view(B, T, self.num_key_value_heads, self.head_dim).transpose(1, 2)
         v = self.v_proj(hidden_states).view(B, T, self.num_key_value_heads, self.head_dim).transpose(1, 2)
 
-        q = self.q_norm(q)
-        k = self.k_norm(k)
+        if self.qk_norm == "on":
+            q = self.q_norm(q)
+            k = self.k_norm(k)
+        if self.qk_norm == "off" or self._use_query_temperature:
+            q = q * self._query_temperature_scale.to(dtype=q.dtype)
         cos, sin = self.rotary_emb(v, position_ids)
         q, k = apply_rotary_pos_emb(q, k, cos, sin)
 

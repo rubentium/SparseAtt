@@ -24,6 +24,15 @@ class Qwen3Config:
     tie_word_embeddings: bool = True
     rope_theta: float = 1000000.0
     rope_scaling: Optional[dict] = None
+    # ``rope`` (default) preserves legacy behavior; ``alibi`` disables RoPE
+    # and applies Press et al. head-specific causal distance biases.
+    positional: str = "rope"
+    # QK normalisation is part of the published Qwen3-style attention path.
+    # Keep it on by default so checkpoints/configs written before this flag are
+    # bit-identical; ``off`` removes both per-head RMSNorm modules.
+    qk_norm: str = "on"
+    # Keep Q/K RMSNorm gains and their AdamW state in FP32 during training.
+    qk_gain_fp32: bool = False
     # Training-only RoPE position scales. When non-empty, every attention layer
     # independently samples one scale per forward pass. Evaluation always uses
     # the standard scale 1.0. This provides a dense positional-augmentation

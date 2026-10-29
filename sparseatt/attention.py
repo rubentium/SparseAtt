@@ -11,23 +11,56 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+try:
+    from torch.nn.attention.flex_attention import create_block_mask, flex_attention
+except ImportError:
+    create_block_mask = flex_attention = None
+
 from .config import Qwen3Config
+
+
+def alibi_slopes(num_heads: int) -> torch.Tensor:
+    """Press et al. slopes: 1/2, 1/4, ..., 2**(-8) for eight heads."""
+    return torch.pow(2.0, -8.0 * torch.arange(1, num_heads + 1, dtype=torch.float32) / num_heads)
+
+
+def _alibi_causal_mask(b, h, q_idx, kv_idx):
+    return q_idx >= kv_idx
+
+
+def _alibi_score_mod(num_heads: int):
+    # q/k indices and h are scalar symbolic tensors under FlexAttention.  This
+    # produces no LxL bias tensor; tau scales Q only and therefore never this term.
+    def score_mod(score, b, h, q_idx, kv_idx):
+        slope = 2.0 ** (-8.0 * (h + 1) / num_heads)
+        return score + slope * (kv_idx - q_idx)
+    return score_mod
 
 
 class Qwen3RMSNorm(nn.Module):
     """RMS Normalization used in Qwen3."""
     
-    def __init__(self, hidden_size: int, eps: float = 1e-6):
+    def __init__(self, hidden_size: int, eps: float = 1e-6, weight_fp32: bool = False):
         super().__init__()
         self.weight = nn.Parameter(torch.ones(hidden_size))
         self.eps = eps
+        self.weight_fp32 = weight_fp32
+        self._eval_temperature: Optional[float] = None
+
+    def set_eval_temperature(self, tau: float) -> None:
+        """Apply an eval-only Q gain scale before its activation-dtype cast."""
+        self._eval_temperature = float(tau)
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
         input_dtype = hidden_states.dtype
         hidden_states = hidden_states.to(torch.float32)
         variance = hidden_states.pow(2).mean(-1, keepdim=True)
         hidden_states = hidden_states * torch.rsqrt(variance + self.eps)
-        return self.weight * hidden_states.to(input_dtype)
+        # QK gains can be deliberate FP32 master parameters while all model
+        # activations stay bf16. Casting here preserves fp32 optimizer updates
+        # without promoting the attention activations.
+        weight = self.weight if self._eval_temperature is None else self.weight / self._eval_temperature
+        return weight.to(input_dtype) * hidden_states.to(input_dtype)
 
 
 class Qwen3RotaryEmbedding(nn.Module):
@@ -126,6 +159,13 @@ class Qwen3Attention(nn.Module):
         self.num_key_value_heads = config.num_key_value_heads
         self.num_key_value_groups = self.num_heads // self.num_key_value_heads
         self.attention_dropout = config.attention_dropout
+        self.positional = config.positional
+        self.qk_norm = str(getattr(config, "qk_norm", "on")).lower()
+        self.qk_gain_fp32 = bool(getattr(config, "qk_gain_fp32", False))
+        if self.qk_norm not in ("on", "off"):
+            raise ValueError(f"unsupported qk_norm mode: {self.qk_norm}")
+        if self.positional not in ("rope", "alibi"):
+            raise ValueError(f"unsupported positional mode: {self.positional}")
         
         # Attention output dimension is num_heads * head_dim
         self.attention_hidden_size = self.num_heads * self.head_dim
@@ -141,15 +181,46 @@ class Qwen3Attention(nn.Module):
             base=config.rope_theta,
             train_position_scale_set=config.rope_train_position_scale_set,
         )
+        self.register_buffer("alibi_slopes", alibi_slopes(self.num_heads), persistent=False)
+        self._alibi_masks = {}
+        self._alibi_score_mod = _alibi_score_mod(self.num_heads) if self.positional == "alibi" else None
         
-        # For Qwen3, we have q_norm and k_norm per layer
-        self.q_norm = Qwen3RMSNorm(self.head_dim, eps=config.rms_norm_eps)
-        self.k_norm = Qwen3RMSNorm(self.head_dim, eps=config.rms_norm_eps)
+        # For Qwen3, q_norm and k_norm are per layer.  The explicit ``off``
+        # regime removes the modules entirely, rather than leaving identity
+        # modules in the state dict.  The default remains the legacy path.
+        if self.qk_norm == "on":
+            self.q_norm = Qwen3RMSNorm(self.head_dim, eps=config.rms_norm_eps, weight_fp32=self.qk_gain_fp32)
+            self.k_norm = Qwen3RMSNorm(self.head_dim, eps=config.rms_norm_eps, weight_fp32=self.qk_gain_fp32)
+        # Evaluation-only temperature for qk_norm=off.  It is a non-persistent
+        # buffer so no checkpoint weights are touched and compiled graphs can
+        # reuse the same shape/static graph across temperatures.
+        self.register_buffer("_query_temperature_scale", torch.ones((), dtype=torch.float32), persistent=False)
         # Eval-only diagnostic. When positive, sample this many causal query
         # positions and retain head-averaged attention entropy. The default is
         # disabled and therefore leaves training/evaluation behavior unchanged.
         self.entropy_probe_queries = 0
         self.last_entropy_probe = None
+        self._use_query_temperature = False
+
+    @torch.no_grad()
+    def set_attention_temperature(self, tau: float) -> None:
+        """Set the query-side temperature without changing learned weights.
+
+        This is the temperature path for qk_norm=off and is also exposed for
+        equivalence checks on qk_norm=on checkpoints.
+        """
+        tau = float(tau)
+        if not math.isfinite(tau) or tau <= 0.0:
+            raise ValueError("attention temperature must be finite and > 0")
+        if self.qk_norm == "on":
+            # This is algebraically query-side scaling, but applying it before
+            # the bf16 activation cast matches the learned-gain division path
+            # exactly without mutating a checkpoint parameter.
+            self.q_norm.set_eval_temperature(tau)
+            self._use_query_temperature = False
+        else:
+            self._query_temperature_scale.fill_(1.0 / tau)
+            self._use_query_temperature = True
 
     @torch.no_grad()
     def _measure_attention_entropy(self, query_states, key_states):
@@ -194,13 +265,20 @@ class Qwen3Attention(nn.Module):
         key_states = key_states.view(batch_size, seq_len, self.num_key_value_heads, self.head_dim).transpose(1, 2)
         value_states = value_states.view(batch_size, seq_len, self.num_key_value_heads, self.head_dim).transpose(1, 2)
         
-        # Apply Q and K normalization (Qwen3 specific)
-        query_states = self.q_norm(query_states)
-        key_states = self.k_norm(key_states)
+        # Apply Q/K normalisation when enabled.  In the no-QK-norm regime the
+        # projections go straight to RoPE/logits, with only the evaluation-time
+        # query-side temperature scale below.
+        if self.qk_norm == "on":
+            query_states = self.q_norm(query_states)
+            key_states = self.k_norm(key_states)
+        if self.qk_norm == "off" or self._use_query_temperature:
+            query_states = query_states * self._query_temperature_scale.to(dtype=query_states.dtype)
         
-        # Apply rotary embeddings
-        cos, sin = self.rotary_emb(value_states, position_ids)
-        query_states, key_states = apply_rotary_pos_emb(query_states, key_states, cos, sin)
+        # RoPE and ALiBi are mutually exclusive.  ALiBi is added by FlexAttention
+        # after QK scaling, so changing q_norm for temperature rescales content only.
+        if self.positional == "rope":
+            cos, sin = self.rotary_emb(value_states, position_ids)
+            query_states, key_states = apply_rotary_pos_emb(query_states, key_states, cos, sin)
         
         # Handle KV cache - store keys/values BEFORE repeating for GQA
         if past_key_value is not None:
@@ -219,18 +297,22 @@ class Qwen3Attention(nn.Module):
         if self.entropy_probe_queries:
             self._measure_attention_entropy(query_states, key_states)
         
-        attn_output = F.scaled_dot_product_attention(
-            query_states,
-            key_states, 
-            value_states, 
-            attn_mask=attention_mask, 
-            dropout_p=self.attention_dropout if self.training else 0.0,
-            # With a KV cache, the model supplies an explicit causal mask whose
-            # query positions are offset by the cached prefix.  SDPA's
-            # ``is_causal=True`` assumes square alignment and incorrectly masks
-            # those positions during token-by-token generation.
-            is_causal=attention_mask is None
-        )
+        if self.positional == "alibi":
+            if flex_attention is None or create_block_mask is None:
+                raise ImportError("ALiBi requires torch FlexAttention support")
+            if attention_mask is not None or past_key_value is not None:
+                raise ValueError("ALiBi currently requires packed causal batches without a KV cache")
+            key = (seq_len, query_states.device)
+            block_mask = self._alibi_masks.get(key)
+            if block_mask is None:
+                block_mask = create_block_mask(_alibi_causal_mask, B=None, H=None, Q_LEN=seq_len, KV_LEN=seq_len, device=query_states.device)
+                self._alibi_masks[key] = block_mask
+            attn_output = flex_attention(query_states, key_states, value_states, score_mod=self._alibi_score_mod, block_mask=block_mask, enable_gqa=False, kernel_options={"BACKEND": "TRITON"})
+        else:
+            attn_output = F.scaled_dot_product_attention(
+                query_states, key_states, value_states, attn_mask=attention_mask,
+                dropout_p=self.attention_dropout if self.training else 0.0,
+                is_causal=attention_mask is None)
         
         attn_weights = None # SDPA doesn't materialize weights, saving massive memory
         

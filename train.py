@@ -5,6 +5,7 @@ import json
 import os
 import math
 import time
+from itertools import islice
 
 # Persist torch.compile()'d kernels across runs so startup is fast after the first run.
 os.environ.setdefault(
@@ -23,6 +24,19 @@ import torch
 import torch.distributed as dist
 from torch.utils.data import Dataset, DataLoader
 from torch.utils.data.distributed import DistributedSampler
+
+class CursorDistributedSampler(DistributedSampler):
+    """Resume at a per-rank index without fetching discarded dataset items.
+
+    The inherited sampler creates the same seeded permutation; islice only
+    advances its index iterator to the saved cursor.
+    """
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.start_index = 0
+
+    def __iter__(self):
+        return islice(super().__iter__(), self.start_index, None)
 from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.optim.lr_scheduler import LambdaLR
 from sparseatt.config import Qwen3Config
@@ -50,6 +64,9 @@ class TrainConfig:
     val_path: Optional[str] = None
     max_seq_length: int = 512
     num_workers: int = 8
+    # Optional data/sampler seed.  When omitted, the sampler follows the
+    # global training seed; legacy-compatible configs may set this explicitly.
+    data_seed: Optional[int] = None
     
     # Training
     output_dir: str = "./checkpoints"
@@ -92,7 +109,11 @@ class TrainConfig:
     num_hidden_layers: Optional[int] = None
     head_dim: Optional[int] = None
     attention_dropout: Optional[float] = None
+    rope_theta: Optional[float] = None
     rope_train_position_scale_set: Optional[List[float]] = None
+    positional: str = "rope"
+    qk_norm: str = "on"
+    qk_gain_fp32: bool = False
 
     # Attention mode
     attention_type: str = "dense"
@@ -126,15 +147,20 @@ class TrainConfig:
             config.num_hidden_layers = data["model"].get("num_hidden_layers", config.num_hidden_layers)
             config.head_dim = data["model"].get("head_dim", config.head_dim)
             config.attention_dropout = data["model"].get("attention_dropout", config.attention_dropout)
+            config.rope_theta = data["model"].get("rope_theta", config.rope_theta)
             config.rope_train_position_scale_set = data["model"].get(
                 "rope_train_position_scale_set", config.rope_train_position_scale_set
             )
+            config.positional = data["model"].get("positional", config.positional)
+            config.qk_norm = data["model"].get("qk_norm", config.qk_norm)
+            config.qk_gain_fp32 = data["model"].get("qk_gain_fp32", config.qk_gain_fp32)
         
         if "data" in data:
             config.train_path = data["data"].get("train_path", config.train_path)
             config.val_path = data["data"].get("val_path", config.val_path)
             config.max_seq_length = data["data"].get("max_seq_length", config.max_seq_length)
             config.num_workers = data["data"].get("num_workers", config.num_workers)
+            config.data_seed = data["data"].get("seed", config.data_seed)
         
         if "training" in data:
             t = data["training"]
@@ -819,6 +845,7 @@ def save_checkpoint(
     micro_step: int = 0,
     mask_rng: Optional[np.random.RandomState] = None,
     loader_generator: Optional[torch.Generator] = None,
+    sampler_seed: Optional[int] = None,
 ):
     """Save model checkpoint, dataloader position, and per-rank RNG states."""
     checkpoint_dir = Path(config.output_dir) / f"checkpoint-{step}"
@@ -851,6 +878,7 @@ def save_checkpoint(
         "step": step,
         "epoch": epoch,
         "micro_step": micro_step,
+        "sampler_seed": sampler_seed,
     }, checkpoint_dir / "training_state.pt")
 
     # Save config
@@ -884,6 +912,26 @@ def find_latest_checkpoint(output_dir: str) -> Optional[str]:
         if checkpoints:
             return str(checkpoints[0])
     return None
+
+
+def resolve_sampler_seed(config: TrainConfig) -> int:
+    """Choose the sampler seed without changing legacy resume order.
+
+    Checkpoints written before the sampler-seed refactor have no marker and
+    used DistributedSampler's default seed (0). New runs use config.seed and
+    persist that choice in training_state.pt for subsequent exact resumes.
+    """
+    if not config.resume_from_checkpoint:
+        return int(config.data_seed if config.data_seed is not None else config.seed)
+    state_path = Path(config.resume_from_checkpoint) / "training_state.pt"
+    try:
+        state = torch.load(state_path, map_location="cpu", weights_only=True)
+        value = state.get("sampler_seed")
+        if value is not None:
+            return int(value)
+    except Exception:
+        pass
+    return int(config.data_seed if config.data_seed is not None else 0)
 
 
 def train(config: TrainConfig):
@@ -969,6 +1017,9 @@ def train(config: TrainConfig):
     dtype = torch.bfloat16 if config.model_dtype == "bfloat16" else torch.float16
     attention_overrides = {
         "attention_type": config.attention_type,
+        "positional": config.positional,
+        "qk_norm": config.qk_norm,
+        "qk_gain_fp32": config.qk_gain_fp32,
         "sparse_block_size": int(config.sparse_block_size),
         "sparse_num_random_blocks": int(config.sparse_num_random_blocks),
         "sparse_mask_pool_size": int(config.sparse_mask_pool_size),
@@ -982,7 +1033,7 @@ def train(config: TrainConfig):
     arch_override_keys = [
         "hidden_size", "intermediate_size", "num_attention_heads",
         "num_key_value_heads", "num_hidden_layers", "head_dim",
-        "attention_dropout",
+        "attention_dropout", "rope_theta", "qk_norm", "qk_gain_fp32",
         "rope_train_position_scale_set",
     ]
     for key in arch_override_keys:
@@ -1033,6 +1084,20 @@ def train(config: TrainConfig):
         model.enable_dense_mode()
         if is_main_process(rank):
             print("dense_mode=True: sparse attention layers will use standard causal SDPA.")
+
+    # ``model.to(..., dtype=bf16)`` above intentionally converts the whole
+    # model. Restore only Q/K RMSNorm gains to FP32 for this experiment; their
+    # forward method casts the value back to the activation dtype.
+    if config.qk_gain_fp32:
+        qk_gain_params = []
+        for module in model.modules():
+            if getattr(module, "weight_fp32", False):
+                module.weight.data = module.weight.data.float()
+                qk_gain_params.append(module.weight)
+        if len(qk_gain_params) != 56:
+            raise RuntimeError(f"expected 56 Q/K gain tensors, found {len(qk_gain_params)}")
+    else:
+        qk_gain_params = []
     
     # Print model architecture BEFORE torch.compile so torchinfo hooks don't
     # survive into the compiled region (which would cause recompile storms).
@@ -1172,9 +1237,23 @@ def train(config: TrainConfig):
     # saved/restored cleanly across checkpoints.
     loader_generator = torch.Generator()
     loader_generator.manual_seed(config.seed + rank)
+    sampler_seed = resolve_sampler_seed(config)
+    if is_main_process(rank):
+        source = "checkpoint marker" if config.resume_from_checkpoint and sampler_seed != 0 else ("legacy checkpoint fallback" if config.resume_from_checkpoint else "run seed")
+        print(f"DistributedSampler seed: {sampler_seed} ({source})")
 
     if world_size > 1:
-        train_sampler = DistributedSampler(train_dataset, num_replicas=world_size, rank=rank, shuffle=True)
+        # Tie the sampler permutation to the same run seed used for model
+        # initialization and the train/validation split. This makes fixed-seed
+        # Dense/Mixed/ALiBi runs consume the same data order when their DDP
+        # world size and loader geometry match.
+        train_sampler = CursorDistributedSampler(
+            train_dataset,
+            num_replicas=world_size,
+            rank=rank,
+            shuffle=True,
+            seed=sampler_seed,
+        )
     else:
         train_sampler = None
 
@@ -1193,7 +1272,13 @@ def train(config: TrainConfig):
     
     # Create validation dataloader
     if world_size > 1:
-        val_sampler = DistributedSampler(val_dataset, num_replicas=world_size, rank=rank, shuffle=False)
+        val_sampler = DistributedSampler(
+            val_dataset,
+            num_replicas=world_size,
+            rank=rank,
+            shuffle=False,
+            seed=sampler_seed,
+        )
     else:
         val_sampler = None
     
@@ -1233,8 +1318,9 @@ def train(config: TrainConfig):
               + (f"  (capped by max_steps; {num_training_steps/num_update_steps_per_epoch:.2f} epochs)" if config.max_steps else ""))
     
     # Create optimizer
+    normal_params = [p for p in model.parameters() if all(p is not q for q in qk_gain_params)]
     optimizer = torch.optim.AdamW(
-        model.parameters(),
+        ([{"params": normal_params}, {"params": qk_gain_params}] if qk_gain_params else normal_params),
         lr=config.learning_rate,
         weight_decay=config.weight_decay,
         betas=(0.9, 0.95),
@@ -1348,9 +1434,14 @@ def train(config: TrainConfig):
 
         # How many micro-batches to skip at the start of the resume epoch.
         skip_micro_batches = resume_micro_step if epoch == resume_epoch else 0
+        if isinstance(train_sampler, CursorDistributedSampler):
+            train_sampler.start_index = skip_micro_batches
+            batch_iterator = enumerate(train_loader, start=skip_micro_batches)
+        else:
+            batch_iterator = enumerate(train_loader)
 
-        for step, batch in enumerate(train_loader):
-            if step < skip_micro_batches:
+        for step, batch in batch_iterator:
+            if not isinstance(train_sampler, CursorDistributedSampler) and step < skip_micro_batches:
                 # Fast-forward: advance the DataLoader without training.
                 continue
             active_step = global_step + 1
@@ -1473,6 +1564,7 @@ def train(config: TrainConfig):
                         model, optimizer, scheduler, global_step, config, rank,
                         epoch=epoch, micro_step=step + 1, mask_rng=mask_rng,
                         loader_generator=loader_generator,
+                        sampler_seed=sampler_seed,
                     )
                 
                 # Check max steps
@@ -1488,6 +1580,7 @@ def train(config: TrainConfig):
             model, optimizer, scheduler, global_step, config, rank,
             epoch=epoch, micro_step=step + 1, mask_rng=mask_rng,
             loader_generator=loader_generator,
+            sampler_seed=sampler_seed,
         )
     elif is_main_process(rank):
         print(f"Skipping final save: no new optimizer step after resume at {global_step}")
